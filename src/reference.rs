@@ -5576,15 +5576,16 @@ impl<H: Host> Interpreter<H> {
                 let Value::String(text) = target else {
                     return Err(runtime_error(span, "string slice requires a text value"));
                 };
-                let characters = text.chars().collect::<Vec<_>>();
-                if start < 1 || end < start || end as usize > characters.len() {
+                if start < 1 || end < start {
                     return Err(runtime_error(span, "string slice is outside its bounds"));
                 }
-                Ok(Value::String(
-                    characters[(start as usize - 1)..end as usize]
-                        .iter()
-                        .collect(),
-                ))
+                let start = usize::try_from(start - 1)
+                    .map_err(|_| runtime_error(span, "string slice is outside its bounds"))?;
+                let end = usize::try_from(end)
+                    .map_err(|_| runtime_error(span, "string slice is outside its bounds"))?;
+                let (byte_start, byte_end) = string_byte_range(&text, start, end)
+                    .ok_or_else(|| runtime_error(span, "string slice is outside its bounds"))?;
+                Ok(Value::String(text[byte_start..byte_end].to_owned()))
             }
             Expr::Call(name, arguments) => {
                 if let Some(value) =
@@ -6636,27 +6637,33 @@ fn builtin(
         "удалить" => {
             arity(3)?;
             let text = args[0].to_string();
-            let chars = text.chars().collect::<Vec<_>>();
             let start = integer(args[1].clone(), span)?;
             let count = integer(args[2].clone(), span)?;
-            if start < 1 || start as usize > chars.len() + 1 {
+            if start < 1 {
                 return Err(runtime_error(
                     span,
                     "deletion position is outside the string",
                 ));
             }
+            let start = usize::try_from(start - 1)
+                .map_err(|_| runtime_error(span, "deletion position is outside the string"))?;
+            let (byte_start, _) = string_byte_range(&text, start, start)
+                .ok_or_else(|| runtime_error(span, "deletion position is outside the string"))?;
             if count < 0 {
                 return Err(runtime_error(span, "deletion length cannot be negative"));
             }
-            let start = start as usize - 1;
-            let end = start.saturating_add(count as usize).min(chars.len());
-            Ok(Value::String(
-                chars
-                    .iter()
-                    .take(start)
-                    .chain(chars.iter().skip(end))
-                    .collect(),
-            ))
+            let count = usize::try_from(count)
+                .map_err(|_| runtime_error(span, "deletion length cannot be negative"))?;
+            let suffix = &text[byte_start..];
+            let byte_end = suffix
+                .char_indices()
+                .nth(count)
+                .map(|(byte_index, _)| byte_start + byte_index)
+                .unwrap_or(text.len());
+            let mut updated = String::with_capacity(text.len() - (byte_end - byte_start));
+            updated.push_str(&text[..byte_start]);
+            updated.push_str(&text[byte_end..]);
+            Ok(Value::String(updated))
         }
         "вставить" => {
             arity(3)?;
@@ -7300,37 +7307,91 @@ fn parse_complex_value(source: &str) -> Option<Complex> {
     if compact.is_empty() {
         return None;
     }
-    let mut terms = Vec::new();
-    let chars = compact.chars().collect::<Vec<_>>();
-    let mut start = 0;
-    for index in 1..chars.len() {
-        if matches!(chars[index], '+' | '-') && !matches!(chars[index - 1], 'e' | 'E') {
-            terms.push(chars[start..index].iter().collect::<String>());
-            start = index;
-        }
-    }
-    terms.push(chars[start..].iter().collect::<String>());
     let mut value = Complex {
         real: 0.0,
         imaginary: 0.0,
     };
-    for term in terms {
-        if term.is_empty() {
-            return None;
+    let mut characters = compact.char_indices();
+    let mut previous = characters.next()?.1;
+    let mut term_start = 0;
+    for (byte_index, character) in characters {
+        if matches!(character, '+' | '-') && !matches!(previous, 'e' | 'E') {
+            accumulate_complex_term(&compact[term_start..byte_index], &mut value)?;
+            term_start = byte_index;
         }
-        if let Some(coefficient) = term.strip_suffix('i') {
-            let coefficient = coefficient.strip_suffix('*').unwrap_or(coefficient);
-            let imaginary = match coefficient {
-                "" | "+" => 1.0,
-                "-" => -1.0,
-                _ => coefficient.parse::<f64>().ok()?,
-            };
-            value.imaginary += imaginary;
-        } else {
-            value.real += term.parse::<f64>().ok()?;
-        }
+        previous = character;
     }
+    accumulate_complex_term(&compact[term_start..], &mut value)?;
     Some(value)
+}
+
+fn accumulate_complex_term(term: &str, value: &mut Complex) -> Option<()> {
+    if term.is_empty() {
+        return None;
+    }
+    if let Some(coefficient) = term.strip_suffix('i') {
+        let coefficient = coefficient.strip_suffix('*').unwrap_or(coefficient);
+        let imaginary = match coefficient {
+            "" | "+" => 1.0,
+            "-" => -1.0,
+            _ => coefficient.parse::<f64>().ok()?,
+        };
+        value.imaginary += imaginary;
+    } else {
+        value.real += term.parse::<f64>().ok()?;
+    }
+    Some(())
+}
+
+fn string_byte_range(text: &str, start: usize, end: usize) -> Option<(usize, usize)> {
+    if start > end {
+        return None;
+    }
+    let mut byte_start = (start == 0).then_some(0);
+    let mut byte_end = (end == 0).then_some(0);
+    let mut character_count = 0;
+    for (index, (byte_index, _)) in text.char_indices().enumerate() {
+        if index == start {
+            byte_start = Some(byte_index);
+        }
+        if index == end {
+            byte_end = Some(byte_index);
+            break;
+        }
+        character_count = index + 1;
+    }
+    if byte_start.is_none() && start == character_count {
+        byte_start = Some(text.len());
+    }
+    if byte_end.is_none() && end == character_count {
+        byte_end = Some(text.len());
+    }
+    Some((byte_start?, byte_end?))
+}
+
+#[cfg(test)]
+mod memory_optimization_tests {
+    use super::{parse_complex_value, string_byte_range};
+
+    #[test]
+    fn string_byte_ranges_keep_unicode_boundaries_and_reject_overflow() {
+        let text = "aç🙂z";
+        let (start, end) = string_byte_range(text, 1, 3).unwrap();
+        assert_eq!(&text[start..end], "ç🙂");
+        assert_eq!(
+            string_byte_range(text, 4, 4),
+            Some((text.len(), text.len()))
+        );
+        assert_eq!(string_byte_range(text, 5, 5), None);
+    }
+
+    #[test]
+    fn complex_parser_splits_borrowed_terms_with_exponents_and_unicode_exponents() {
+        let value = parse_complex_value("1е+2-3i").unwrap();
+        assert_eq!(value.real, 100.0);
+        assert_eq!(value.imaginary, -3.0);
+        assert!(parse_complex_value("1+").is_none());
+    }
 }
 
 fn render_output(values: &[Option<Value>]) -> String {
