@@ -23,6 +23,15 @@ This Rust package is part of the Potoo IDE ecosystem and is distributed independ
 
 The crate exposes explicit classic and high-grade profiles.
 
+## Original language references
+
+All source links below are pinned to the `2.1.0-rc11` tag of the Kumir 2 source repository.
+
+- Language profiles: [classic index](https://raw.githubusercontent.com/a-a-maly/kumir2/2.1.0-rc11/userdocs/language/index-classic.xml), [high-grade index](https://raw.githubusercontent.com/a-a-maly/kumir2/2.1.0-rc11/userdocs/language/index-highgrade.xml).
+- Core: [program structure](https://raw.githubusercontent.com/a-a-maly/kumir2/2.1.0-rc11/userdocs/language/structure.xml), [identifiers and types](https://raw.githubusercontent.com/a-a-maly/kumir2/2.1.0-rc11/userdocs/language/indentifiers.xml), [simple commands](https://raw.githubusercontent.com/a-a-maly/kumir2/2.1.0-rc11/userdocs/language/simple_commands.xml), [compound commands](https://raw.githubusercontent.com/a-a-maly/kumir2/2.1.0-rc11/userdocs/language/compound_commands.xml).
+- Standard libraries: [classic](https://raw.githubusercontent.com/a-a-maly/kumir2/2.1.0-rc11/userdocs/language/standard_library-classic.xml), [high-grade](https://raw.githubusercontent.com/a-a-maly/kumir2/2.1.0-rc11/userdocs/language/standard_library-highgrade.xml), [lexical conversion](https://raw.githubusercontent.com/a-a-maly/kumir2/2.1.0-rc11/userdocs/language/lexical_cast.xml), [mathematics](https://raw.githubusercontent.com/a-a-maly/kumir2/2.1.0-rc11/userdocs/language/math.xml), [simple strings](https://raw.githubusercontent.com/a-a-maly/kumir2/2.1.0-rc11/userdocs/language/simple_string.xml), [files](https://raw.githubusercontent.com/a-a-maly/kumir2/2.1.0-rc11/userdocs/language/files.xml), [system functions](https://raw.githubusercontent.com/a-a-maly/kumir2/2.1.0-rc11/userdocs/language/sys_func.xml), [high-grade string algorithms](https://raw.githubusercontent.com/a-a-maly/kumir2/2.1.0-rc11/userdocs/language/stringutils.xml).
+- Executor modules: [Robot](https://raw.githubusercontent.com/a-a-maly/kumir2/2.1.0-rc11/userdocs/ActorRobot.xml), [Draftsman](https://raw.githubusercontent.com/a-a-maly/kumir2/2.1.0-rc11/userdocs/ActorDraw.xml), [Grasshopper](https://raw.githubusercontent.com/a-a-maly/kumir2/2.1.0-rc11/userdocs/ActorGrasshopper.xml), [Isometric Robot](https://raw.githubusercontent.com/a-a-maly/kumir2/2.1.0-rc11/userdocs/ActorIsometricRobot.xml), [Turtle](https://raw.githubusercontent.com/a-a-maly/kumir2/2.1.0-rc11/userdocs/ActorTurtle.xml), [Keyboard](https://raw.githubusercontent.com/a-a-maly/kumir2/2.1.0-rc11/userdocs/ActorKeyboard.xml), [Painter](https://raw.githubusercontent.com/a-a-maly/kumir2/2.1.0-rc11/userdocs/ActorPainter.xml), [Vodoley](https://raw.githubusercontent.com/a-a-maly/kumir2/2.1.0-rc11/userdocs/ActorVodoley.xml), [Complex Numbers](https://raw.githubusercontent.com/a-a-maly/kumir2/2.1.0-rc11/userdocs/ActorComplexnumbers.xml).
+
 ## Language profiles and core
 
 `parse(source)` selects the classic profile. Use `parse_with_profile(source, Profile::HighGrade)` or the CLI option `--profile high-grade` for the high-grade profile. Both profiles use the 2.1.0-rc11 core syntax. Classic includes the standard libraries for lexical conversion, mathematics, simple string operations, files, and system functions. High-grade also includes the `Строки` library; `использовать Строки` is rejected in classic.
@@ -63,11 +72,30 @@ let interpreter = Interpreter::new(host)
     .with_execution_context(ExecutionContext::HiddenTeacherCode);
 ```
 
-## Host services and command line
+## Compatibility scope and limits
+
+This is reference-targeted coverage, not a claim of byte-for-byte or behavioral compatibility with every Kumir distribution. The [reference coverage matrix](REFERENCE-COVERAGE.md) maps the selected manuals to the implementation and its remaining limits:
+
+- Actor environment state, drawing, event delivery, and teacher-program visibility must be supplied by an embedding host. The source manuals mark some Robot, Draftsman, and Isometric Robot inspection routines as teacher-only. The interpreter enforces this at runtime using `ExecutionContext`; the embedding application remains responsible for assigning the correct context to each executed source section.
+- Actor calls use a shared dynamic `Value` host interface. Documented argument, output-parameter, and result types are checked before and after host calls. The Robot manual declares `@@верхняя буква`, `@@нижняя буква`, `@@температура`, and `@@радиация` as logical while their prose describes character or numeric values; their result type is therefore left unspecified.
+- When multiple enabled modules expose an identical command spelling, dispatch follows the order of `использовать` declarations. The source manuals do not define a conflict rule for that case.
+- Ordinary variables and table elements begin undefined. Reading one before assignment raises a runtime error; the parser does not perform flow-sensitive definite-assignment analysis. Declarations in an algorithm body become available at their source position.
+- File path safety, encoding details, handle cleanup, and filesystem permissions belong to `FileHost`. The file service is not a sandbox. The interpreter checks returned file-service values against the documented result types.
+- Tables are limited to one million elements per declaration by this runtime. Execution also has a one-million-statement step limit and a recursion-depth limit of 1,024.
+- Keyboard constants use host key-code integers. The manual names the keys and permits comparisons with integers, but does not define a platform-independent numeric mapping.
+- The manuals describe random ranges as closed intervals. `Host::random_number` uses a half-open range so integer functions can include the source upper bound; a real-valued call's exact endpoint behavior depends on the generator.
+- The file manual requires handles to be closed before normal program end. `FileHost::finish()` runs after successful execution; a host remains responsible for cleaning up after runtime errors.
+- Named `конст` declarations are accepted as an interpreter extension; the selected language reference describes literal constants rather than this declaration form.
+
+The selected reference is Kumir 2.1.0-rc11. Other Kumir releases and dialects are outside the verified profile. Standalone Robot Karel and Robot Karol are separate languages and are not included.
+
+## Host services
 
 Implement `Host` for input/output, clock, waiting, and random-number services. Implement `FileHost` for file operations and return it from `Host::file_host()`; the host owns file handles, paths, encodings, and access policy. The interpreter itself does not open user-selected files. `ModuleHost` and `FileHost` are optional; a program that needs an unavailable service receives a source-located runtime error.
 
 The command-line host connects `ввод` and `вывод` to standard input/output. It has no configured file or actor-module host, so programs that use those services fail with a clear runtime error.
+
+## Source example
 
 Save a minimal program in `example.kum`:
 
@@ -78,6 +106,35 @@ Save a minimal program in `example.kum`:
 кон
 ```
 
+## Development
+
+Use Rust 1.93 or later for local development. Run these commands from the repository root:
+
+```sh
+cargo fmt --all -- --check
+cargo check --locked
+cargo test --locked --all-targets
+```
+
+## License
+
+This project is licensed under [GPL-3.0-or-later](LICENSE).
+
+## Support
+
+<p align="left">
+  <a href="https://github.com/sponsors/diegopn"><img alt="Become a sponsor" src="https://img.shields.io/badge/Become_a_sponsor-EA4AAA?style=for-the-badge&logo=githubsponsors&logoColor=white"></a>
+</p>
+
+## Project policies
+
+- [Code of conduct](CODE_OF_CONDUCT.md)
+- [Contributing](CONTRIBUTING.md)
+- [Security policy](SECURITY.md)
+- [GPL-3.0-or-later license](LICENSE)
+
+## Standalone command-line runner
+
 Choose the intended language profile:
 
 ```sh
@@ -87,16 +144,9 @@ potoo-kumir --profile classic example.kum
 potoo-kumir --profile high-grade example.kum
 ```
 
-The CLI defaults to the classic profile if `--profile` is omitted. Install Rust 1.93 or later to build and install the CLI from this repository:
+The CLI defaults to the classic profile if `--profile` is omitted.
 
-```sh
-cargo build --release --locked --bin potoo-kumir
-cargo install --path . --locked --bin potoo-kumir
-```
-
-Cargo installs the command in its configured binary directory, usually `~/.cargo/bin`. Ensure that directory is on `PATH` before running the installed command.
-
-### Install a prebuilt release
+## Install a prebuilt runner
 
 After a release is published, download `SHA256SUMS` and the archive for your platform from the [GitHub Releases page](https://github.com/diegopn/potoo-kumir-interpreter/releases). The archive names are:
 
@@ -146,41 +196,24 @@ $env:Path = "$installDir;$env:Path"
 
 The Windows commands add the user-writable install directory to your user `PATH`; open a new terminal to use the command in future sessions.
 
-## Coverage boundaries
+## Install from source
 
-This is reference-targeted coverage, not a claim of byte-for-byte or behavioral compatibility with every Kumir distribution. The [reference coverage matrix](REFERENCE-COVERAGE.md) maps the selected manuals to the implementation and its remaining limits:
+Install Rust 1.93 or later to build and install the CLI from this repository:
 
-- Actor environment state, drawing, event delivery, and teacher-program visibility must be supplied by an embedding host. The source manuals mark some Robot, Draftsman, and Isometric Robot inspection routines as teacher-only. The interpreter enforces this at runtime using `ExecutionContext`; the embedding application remains responsible for assigning the correct context to each executed source section.
-- Actor calls use a shared dynamic `Value` host interface. Documented argument, output-parameter, and result types are checked before and after host calls. The Robot manual declares `@@верхняя буква`, `@@нижняя буква`, `@@температура`, and `@@радиация` as logical while their prose describes character or numeric values; their result type is therefore left unspecified.
-- When multiple enabled modules expose an identical command spelling, dispatch follows the order of `использовать` declarations. The source manuals do not define a conflict rule for that case.
-- Ordinary variables and table elements begin undefined. Reading one before assignment raises a runtime error; the parser does not perform flow-sensitive definite-assignment analysis. Declarations in an algorithm body become available at their source position.
-- File path safety, encoding details, handle cleanup, and filesystem permissions belong to `FileHost`. The file service is not a sandbox. The interpreter checks returned file-service values against the documented result types.
-- Tables are limited to one million elements per declaration by this runtime. Execution also has a one-million-statement step limit and a recursion-depth limit of 1,024.
-- Keyboard constants use host key-code integers. The manual names the keys and permits comparisons with integers, but does not define a platform-independent numeric mapping.
-- The manuals describe random ranges as closed intervals. `Host::random_number` uses a half-open range so integer functions can include the source upper bound; a real-valued call's exact endpoint behavior depends on the generator.
-- The file manual requires handles to be closed before normal program end. `FileHost::finish()` runs after successful execution; a host remains responsible for cleaning up after runtime errors.
-- Named `конст` declarations are accepted as an interpreter extension; the selected language reference describes literal constants rather than this declaration form.
+```sh
+cargo build --release --locked --bin potoo-kumir
+cargo install --path . --locked --bin potoo-kumir
+```
 
-The selected reference is Kumir 2.1.0-rc11. Other Kumir releases and dialects are outside the verified profile. Standalone Robot Karel and Robot Karol are separate languages and are not included.
+Cargo installs the command in its configured binary directory, usually `~/.cargo/bin`. Ensure that directory is on `PATH` before running the installed command.
 
-## Reference sources
+## Use as a Rust library
 
-All source links below are pinned to the `2.1.0-rc11` tag of the Kumir 2 source repository.
+Add the crate as a Git dependency in your application's `Cargo.toml`:
 
-- Language profiles: [classic index](https://raw.githubusercontent.com/a-a-maly/kumir2/2.1.0-rc11/userdocs/language/index-classic.xml), [high-grade index](https://raw.githubusercontent.com/a-a-maly/kumir2/2.1.0-rc11/userdocs/language/index-highgrade.xml).
-- Core: [program structure](https://raw.githubusercontent.com/a-a-maly/kumir2/2.1.0-rc11/userdocs/language/structure.xml), [identifiers and types](https://raw.githubusercontent.com/a-a-maly/kumir2/2.1.0-rc11/userdocs/language/indentifiers.xml), [simple commands](https://raw.githubusercontent.com/a-a-maly/kumir2/2.1.0-rc11/userdocs/language/simple_commands.xml), [compound commands](https://raw.githubusercontent.com/a-a-maly/kumir2/2.1.0-rc11/userdocs/language/compound_commands.xml).
-- Standard libraries: [classic](https://raw.githubusercontent.com/a-a-maly/kumir2/2.1.0-rc11/userdocs/language/standard_library-classic.xml), [high-grade](https://raw.githubusercontent.com/a-a-maly/kumir2/2.1.0-rc11/userdocs/language/standard_library-highgrade.xml), [lexical conversion](https://raw.githubusercontent.com/a-a-maly/kumir2/2.1.0-rc11/userdocs/language/lexical_cast.xml), [mathematics](https://raw.githubusercontent.com/a-a-maly/kumir2/2.1.0-rc11/userdocs/language/math.xml), [simple strings](https://raw.githubusercontent.com/a-a-maly/kumir2/2.1.0-rc11/userdocs/language/simple_string.xml), [files](https://raw.githubusercontent.com/a-a-maly/kumir2/2.1.0-rc11/userdocs/language/files.xml), [system functions](https://raw.githubusercontent.com/a-a-maly/kumir2/2.1.0-rc11/userdocs/language/sys_func.xml), [high-grade string algorithms](https://raw.githubusercontent.com/a-a-maly/kumir2/2.1.0-rc11/userdocs/language/stringutils.xml).
-- Executor modules: [Robot](https://raw.githubusercontent.com/a-a-maly/kumir2/2.1.0-rc11/userdocs/ActorRobot.xml), [Draftsman](https://raw.githubusercontent.com/a-a-maly/kumir2/2.1.0-rc11/userdocs/ActorDraw.xml), [Grasshopper](https://raw.githubusercontent.com/a-a-maly/kumir2/2.1.0-rc11/userdocs/ActorGrasshopper.xml), [Isometric Robot](https://raw.githubusercontent.com/a-a-maly/kumir2/2.1.0-rc11/userdocs/ActorIsometricRobot.xml), [Turtle](https://raw.githubusercontent.com/a-a-maly/kumir2/2.1.0-rc11/userdocs/ActorTurtle.xml), [Keyboard](https://raw.githubusercontent.com/a-a-maly/kumir2/2.1.0-rc11/userdocs/ActorKeyboard.xml), [Painter](https://raw.githubusercontent.com/a-a-maly/kumir2/2.1.0-rc11/userdocs/ActorPainter.xml), [Vodoley](https://raw.githubusercontent.com/a-a-maly/kumir2/2.1.0-rc11/userdocs/ActorVodoley.xml), [Complex Numbers](https://raw.githubusercontent.com/a-a-maly/kumir2/2.1.0-rc11/userdocs/ActorComplexnumbers.xml).
+```toml
+[dependencies]
+potoo-kumir-interpreter = { git = "https://github.com/diegopn/potoo-kumir-interpreter.git", branch = "main" }
+```
 
-## Support
-
-<p align="left">
-  <a href="https://github.com/sponsors/diegopn"><img alt="Become a sponsor" src="https://img.shields.io/badge/Become_a_sponsor-EA4AAA?style=for-the-badge&logo=githubsponsors&logoColor=white"></a>
-</p>
-
-## Project policies
-
-- [Code of conduct](CODE_OF_CONDUCT.md)
-- [Contributing](CONTRIBUTING.md)
-- [Security policy](SECURITY.md)
-- [GPL-3.0-or-later license](LICENSE)
+Call `parse(source)` for the classic profile or `parse_with_profile(source, Profile::HighGrade)` for the high-grade profile, then run the program with `Interpreter::new(host).run(&program)`. Implement `Host` for standard input/output, clock, waiting, and random services. Programs that use files or executor modules also require `FileHost` or `ModuleHost`.
