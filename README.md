@@ -127,23 +127,6 @@ cargo check --locked
 cargo test --locked --all-targets
 ```
 
-## License
-
-This project is licensed under [GPL-3.0-or-later](LICENSE).
-
-## Support
-
-<p align="left">
-  <a href="https://github.com/sponsors/diegopn"><img alt="Become a sponsor" src="https://img.shields.io/badge/Become_a_sponsor-EA4AAA?style=for-the-badge&logo=githubsponsors&logoColor=white"></a>
-</p>
-
-## Project policies
-
-- [Code of conduct](CODE_OF_CONDUCT.md)
-- [Contributing](CONTRIBUTING.md)
-- [Security policy](SECURITY.md)
-- [GPL-3.0-or-later license](LICENSE)
-
 ## Standalone command-line runner
 
 Choose the intended language profile:
@@ -228,3 +211,29 @@ potoo-kumir-interpreter = { git = "https://github.com/diegopn/potoo-kumir-interp
 ```
 
 Call `parse(source)` for the classic profile or `parse_with_profile(source, Profile::HighGrade)` for the high-grade profile, then run the program with `Interpreter::new(host).run(&program)`. Implement `Host` for standard input/output, clock, waiting, and random services. Programs that use files or executor modules also require `FileHost` or `ModuleHost`.
+
+## License
+
+This project is licensed under [GPL-3.0-or-later](LICENSE).
+
+## Support
+
+If this interpreter is useful in your work, you can support its continued development:
+
+<p align="left">
+  <a href="https://github.com/sponsors/diegopn"><img alt="Become a sponsor" src="https://img.shields.io/badge/Become_a_sponsor-EA4AAA?style=for-the-badge&logo=githubsponsors&logoColor=white"></a>
+</p>
+
+## Project policies
+
+- [Code of Conduct](CODE_OF_CONDUCT.md)
+- [Contributing](CONTRIBUTING.md)
+- [Security Policy](SECURITY.md)
+
+## DOI and citation
+
+No Figshare DOI is assigned for this project. Use the repository's [main branch](https://github.com/diegopn/potoo-kumir-interpreter/tree/main) as the source.
+
+Suggested reference (ABNT NBR 6023:2018):
+
+> NASCIMENTO, Diego Pereira do. *Kumir Interpreter*. 2026. Programa de computador. Disponível em: https://github.com/diegopn/potoo-kumir-interpreter/tree/main. Acesso em: 3 dez. 2026.
