@@ -19,6 +19,17 @@
   <img alt="CLI" src="https://img.shields.io/badge/CLI-6A4C93?style=for-the-badge">
 </p>
 
+Run school algorithms written for either documented Kumir 2.1.0-rc11 profile.
+
+**Key features**
+
+- Select the classic or high-grade profile explicitly for parsing and execution.
+- Use typed values, bounded tables, local declarations, recursion, and routine parameters.
+- Write conditions, counted and repeat loops, assertions, and algorithm contracts.
+- Access the documented math, conversion, string, and file standard libraries.
+- Connect executor modules such as Robot, Turtle, and Draftsman through host services.
+
+
 This Rust package is part of the Potoo IDE ecosystem and is distributed independently from the desktop interface. Integration with the IDE has not been implemented or verified.
 
 The crate exposes explicit classic and high-grade profiles.
