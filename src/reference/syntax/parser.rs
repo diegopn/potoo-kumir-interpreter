@@ -23,6 +23,7 @@ impl Parser {
     fn new(source: &str, profile: Profile) -> Self {
         let mut layout_lines = Vec::new();
         for (index, line) in source.lines().enumerate() {
+            let line = line.trim_end_matches(' ');
             for part in split_source_line(line) {
                 for text in split_implicit_layout(&part) {
                     if text.is_empty() || text.starts_with('#') {
