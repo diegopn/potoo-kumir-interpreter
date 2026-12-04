@@ -712,40 +712,47 @@ enum ExprTokenKind {
 }
 
 fn lex_expression(source: &str, span: Span) -> Result<Vec<ExprToken>, Diagnostic> {
-    let chars: Vec<char> = source.chars().collect();
     let mut tokens = Vec::new();
     let mut at = 0;
-    while at < chars.len() {
-        let ch = chars[at];
+    let mut column = 1;
+    while at < source.len() {
+        let ch = source[at..]
+            .chars()
+            .next()
+            .expect("byte offset must point to a character boundary");
+        let token_column = column;
         if ch.is_whitespace() {
-            at += 1;
+            at += ch.len_utf8();
+            column += 1;
             continue;
         }
         if ch.is_ascii_digit() {
             let start = at;
-            while at < chars.len() && chars[at].is_ascii_digit() {
+            while at < source.len() && source.as_bytes()[at].is_ascii_digit() {
                 at += 1;
+                column += 1;
             }
-            if at < chars.len() && chars[at] == '.' {
+            if source.as_bytes().get(at) == Some(&b'.') {
                 at += 1;
+                column += 1;
                 let fractional = at;
-                while at < chars.len() && chars[at].is_ascii_digit() {
+                while at < source.len() && source.as_bytes()[at].is_ascii_digit() {
                     at += 1;
+                    column += 1;
                 }
                 if fractional == at {
                     return Err(error(
                         Span {
-                            column: start + 1,
+                            column: token_column,
                             ..span
                         },
                         "real literal requires digits after the decimal point",
                     ));
                 }
-                let text = chars[start..at].iter().collect::<String>();
-                let number = text.parse::<f64>().map_err(|_| {
+                let number = source[start..at].parse::<f64>().map_err(|_| {
                     error(
                         Span {
-                            column: start + 1,
+                            column: token_column,
                             ..span
                         },
                         "invalid real literal",
@@ -753,14 +760,13 @@ fn lex_expression(source: &str, span: Span) -> Result<Vec<ExprToken>, Diagnostic
                 })?;
                 tokens.push(ExprToken {
                     kind: ExprTokenKind::Real(number),
-                    column: start + 1,
+                    column: token_column,
                 });
             } else {
-                let text = chars[start..at].iter().collect::<String>();
-                let number = text.parse::<i64>().map_err(|_| {
+                let number = source[start..at].parse::<i64>().map_err(|_| {
                     error(
                         Span {
-                            column: start + 1,
+                            column: token_column,
                             ..span
                         },
                         "integer literal is out of range",
@@ -768,90 +774,129 @@ fn lex_expression(source: &str, span: Span) -> Result<Vec<ExprToken>, Diagnostic
                 })?;
                 tokens.push(ExprToken {
                     kind: ExprTokenKind::Integer(number),
-                    column: start + 1,
+                    column: token_column,
                 });
             }
             continue;
         }
         if is_identifier_start(ch) {
             let start = at;
-            at += 1;
-            while at < chars.len() && is_identifier_continue(chars[at]) {
-                at += 1;
+            while at < source.len() {
+                let current = source[at..]
+                    .chars()
+                    .next()
+                    .expect("byte offset must point to a character boundary");
+                if !is_identifier_continue(current) {
+                    break;
+                }
+                at += current.len_utf8();
+                column += 1;
             }
             tokens.push(ExprToken {
-                kind: ExprTokenKind::Identifier(normalize(
-                    &chars[start..at].iter().collect::<String>(),
-                )),
-                column: start + 1,
+                kind: ExprTokenKind::Identifier(normalize(&source[start..at])),
+                column: token_column,
             });
             continue;
         }
-        let column = at + 1;
-        let next = chars.get(at + 1).copied();
+        let next = source[at + ch.len_utf8()..].chars().next();
         let kind = match (ch, next) {
             ('<', Some('=')) => {
                 at += 2;
+                column += 2;
                 ExprTokenKind::LessEqual
             }
             ('>', Some('=')) => {
                 at += 2;
+                column += 2;
                 ExprTokenKind::GreaterEqual
             }
             ('<', Some('>')) | ('!', Some('=')) => {
                 at += 2;
+                column += 2;
                 ExprTokenKind::NotEqual
             }
             ('+', _) => {
-                at += 1;
+                at += ch.len_utf8();
+                column += 1;
                 ExprTokenKind::Plus
             }
             ('-', _) => {
-                at += 1;
+                at += ch.len_utf8();
+                column += 1;
                 ExprTokenKind::Minus
             }
             ('*', _) | ('×', _) => {
-                at += 1;
+                at += ch.len_utf8();
+                column += 1;
                 ExprTokenKind::Star
             }
             ('/', _) | ('÷', _) => {
-                at += 1;
+                at += ch.len_utf8();
+                column += 1;
                 ExprTokenKind::Slash
             }
             ('=', _) => {
-                at += 1;
+                at += ch.len_utf8();
+                column += 1;
                 ExprTokenKind::Equal
             }
             ('<', _) => {
-                at += 1;
+                at += ch.len_utf8();
+                column += 1;
                 ExprTokenKind::Less
             }
             ('>', _) => {
-                at += 1;
+                at += ch.len_utf8();
+                column += 1;
                 ExprTokenKind::Greater
             }
             ('(', _) => {
-                at += 1;
+                at += ch.len_utf8();
+                column += 1;
                 ExprTokenKind::LeftParen
             }
             (')', _) => {
-                at += 1;
+                at += ch.len_utf8();
+                column += 1;
                 ExprTokenKind::RightParen
             }
             _ => {
                 return Err(error(
-                    Span { column, ..span },
+                    Span {
+                        column: token_column,
+                        ..span
+                    },
                     format!("unsupported character `{ch}` in expression"),
                 ));
             }
         };
-        tokens.push(ExprToken { kind, column });
+        tokens.push(ExprToken {
+            kind,
+            column: token_column,
+        });
     }
     tokens.push(ExprToken {
         kind: ExprTokenKind::End,
-        column: source.chars().count() + 1,
+        column,
     });
     Ok(tokens)
+}
+
+#[cfg(test)]
+mod expression_lexer_tests {
+    use super::{ExprTokenKind, Span, lex_expression};
+
+    #[test]
+    fn token_columns_count_unicode_scalars() {
+        let tokens = lex_expression("а × 2", Span::default()).expect("expression should tokenize");
+
+        assert_eq!(tokens[0].column, 1);
+        assert_eq!(tokens[0].kind, ExprTokenKind::Identifier("а".to_owned()));
+        assert_eq!(tokens[1].column, 3);
+        assert_eq!(tokens[1].kind, ExprTokenKind::Star);
+        assert_eq!(tokens[2].column, 5);
+        assert_eq!(tokens[2].kind, ExprTokenKind::Integer(2));
+    }
 }
 
 struct ExpressionParser {

@@ -57,31 +57,40 @@ enum TokenKind {
     End,
 }
 
+fn source_char_at(source: &str, byte: usize) -> Option<char> {
+    source.get(byte..)?.chars().next()
+}
+
 fn lex_expression(source: &str, span: Span, modules: &[Module]) -> Result<Vec<Token>, Diagnostic> {
-    let chars: Vec<char> = source.chars().collect();
     let mut tokens = Vec::new();
     let mut at = 0usize;
-    while at < chars.len() {
-        let ch = chars[at];
+    let mut column_base_byte = 0usize;
+    let mut token_column = 1usize;
+    while at < source.len() {
+        let ch = source_char_at(source, at)
+            .expect("byte offset must point to a character boundary");
         if ch.is_whitespace() {
-            at += 1;
+            at += ch.len_utf8();
             continue;
         }
-        let column = source_column(source, at);
+        token_column += source[column_base_byte..at].chars().count();
+        column_base_byte = at;
+        let column = token_column;
         if ch == '@' {
-            let remaining = chars[at..].iter().collect::<String>();
-            let Some((module, command)) = match_prefixed_module_name(&remaining, modules) else {
+            let Some((module, command)) = match_prefixed_module_name(&source[at..], modules) else {
                 return Err(error(
                     Span { column, ..span },
                     "unknown or unavailable `@` module function",
                 ));
             };
-            at += command.chars().count();
+            at += command.len();
             let mut after_name = at;
-            while after_name < chars.len() && chars[after_name].is_whitespace() {
-                after_name += 1;
+            while source_char_at(source, after_name).is_some_and(char::is_whitespace) {
+                after_name += source_char_at(source, after_name)
+                    .expect("whitespace offset must point to a character")
+                    .len_utf8();
             }
-            let has_arguments = chars.get(after_name) == Some(&'(');
+            let has_arguments = source_char_at(source, after_name) == Some('(');
             if !has_arguments
                 && !module_zero_argument_names(module)
                     .iter()
@@ -103,11 +112,9 @@ fn lex_expression(source: &str, span: Span, modules: &[Module]) -> Result<Vec<To
             continue;
         }
         if ch == '-'
-            && chars
-                .get(at + 1..at + 11)
-                .is_some_and(|digits| digits.iter().copied().eq("2147483648".chars()))
-            && chars.get(at + 11).is_none_or(|next| {
-                !is_identifier_continue(*next) && !matches!(*next, '.' | 'е' | 'Е')
+            && source[at..].starts_with("-2147483648")
+            && source_char_at(source, at + 11).is_none_or(|next| {
+                !is_identifier_continue(next) && !matches!(next, '.' | 'е' | 'Е')
             })
             && tokens.last().is_none_or(|token| {
                 matches!(
@@ -144,33 +151,55 @@ fn lex_expression(source: &str, span: Span, modules: &[Module]) -> Result<Vec<To
         }
         if ch == '"' || ch == '\'' {
             let quote = ch;
-            at += 1;
-            let mut value = String::new();
-            while at < chars.len() && chars[at] != quote {
-                if chars[at] == '\\' && at + 1 < chars.len() {
-                    at += 1;
-                    value.push(match chars[at] {
+            at += ch.len_utf8();
+            let content_start = at;
+            let mut segment_start = at;
+            let mut value: Option<String> = None;
+            let mut closed = false;
+            while at < source.len() {
+                let current = source_char_at(source, at)
+                    .expect("byte offset must point to a character boundary");
+                if current == quote {
+                    at += current.len_utf8();
+                    closed = true;
+                    break;
+                }
+                if current == '\\' && at + current.len_utf8() < source.len() {
+                    value
+                        .get_or_insert_with(String::new)
+                        .push_str(&source[segment_start..at]);
+                    at += current.len_utf8();
+                    let next = source_char_at(source, at)
+                        .expect("escape has a following character");
+                    value.as_mut().expect("escape initializes the string").push(match next {
                         'n' => '\n',
                         'r' => '\r',
                         't' => '\t',
                         other => other,
                     });
+                    at += next.len_utf8();
+                    segment_start = at;
                 } else {
-                    value.push(chars[at]);
+                    at += current.len_utf8();
                 }
-                at += 1;
             }
-            if at == chars.len() {
+            if !closed {
                 return Err(error(Span { column, ..span }, "unterminated text literal"));
             }
-            at += 1;
-            let v = if quote == '\'' && value.chars().count() == 1 {
-                Value::Character(value.chars().next().unwrap())
+            let value = match value {
+                Some(mut value) => {
+                    value.push_str(&source[segment_start..at - quote.len_utf8()]);
+                    value
+                }
+                None => source[content_start..at - quote.len_utf8()].to_owned(),
+            };
+            let value = if quote == '\'' && value.chars().count() == 1 {
+                Value::Character(value.chars().next().expect("single-character string"))
             } else {
                 Value::String(value)
             };
             tokens.push(Token {
-                kind: TokenKind::Literal(v),
+                kind: TokenKind::Literal(value),
                 column,
             });
             continue;
@@ -178,7 +207,7 @@ fn lex_expression(source: &str, span: Span, modules: &[Module]) -> Result<Vec<To
         if ch == '$' {
             at += 1;
             let start = at;
-            while at < chars.len() && chars[at].is_ascii_hexdigit() {
+            while source_char_at(source, at).is_some_and(|character| character.is_ascii_hexdigit()) {
                 at += 1;
             }
             if start == at {
@@ -187,8 +216,8 @@ fn lex_expression(source: &str, span: Span, modules: &[Module]) -> Result<Vec<To
                     "hexadecimal integer needs digits after `$`",
                 ));
             }
-            let raw = chars[start..at].iter().collect::<String>();
-            let value = i32::from_str_radix(&raw, 16).map_err(|_| {
+            let raw = &source[start..at];
+            let value = i32::from_str_radix(raw, 16).map_err(|_| {
                 error(
                     Span { column, ..span },
                     "integer literal is outside the Kumir 32-bit range",
@@ -202,35 +231,33 @@ fn lex_expression(source: &str, span: Span, modules: &[Module]) -> Result<Vec<To
         }
         if ch.is_ascii_digit() {
             let start = at;
-            while at < chars.len() && chars[at].is_ascii_digit() {
+            while at < source.len() && source.as_bytes()[at].is_ascii_digit() {
                 at += 1;
             }
-            if at < chars.len()
-                && chars[at] == '.'
-                && chars.get(at + 1).is_some_and(char::is_ascii_digit)
+            if source_char_at(source, at) == Some('.')
+                && source_char_at(source, at + 1).is_some_and(|character| character.is_ascii_digit())
             {
                 at += 1;
-                while at < chars.len() && chars[at].is_ascii_digit() {
+                while at < source.len() && source.as_bytes()[at].is_ascii_digit() {
                     at += 1;
                 }
             }
-            if at < chars.len() && matches!(chars[at], 'e' | 'E' | 'е' | 'Е') {
-                at += 1;
-                if at < chars.len() && matches!(chars[at], '+' | '-') {
+            if matches!(source_char_at(source, at), Some('e' | 'E' | 'е' | 'Е')) {
+                at += source_char_at(source, at)
+                    .expect("exponent marker must be present")
+                    .len_utf8();
+                if matches!(source_char_at(source, at), Some('+' | '-')) {
                     at += 1;
                 }
-                let exp_start = at;
-                while at < chars.len() && chars[at].is_ascii_digit() {
+                let exponent_start = at;
+                while at < source.len() && source.as_bytes()[at].is_ascii_digit() {
                     at += 1;
                 }
-                if exp_start == at {
+                if exponent_start == at {
                     return Err(error(Span { column, ..span }, "real exponent needs digits"));
                 }
             }
-            let raw = chars[start..at]
-                .iter()
-                .collect::<String>()
-                .replace(['е', 'Е'], "e");
+            let raw = source[start..at].replace(['е', 'Е'], "e");
             let number = if raw.contains('.') || raw.contains('e') {
                 Value::Real(
                     raw.parse()
@@ -244,11 +271,11 @@ fn lex_expression(source: &str, span: Span, modules: &[Module]) -> Result<Vec<To
                     )
                 })?)
             };
-            if at < chars.len() && chars[at] == 'i' && modules.contains(&Module::ComplexNumbers) {
+            if source_char_at(source, at) == Some('i') && modules.contains(&Module::ComplexNumbers) {
                 at += 1;
                 let imaginary = match &number {
-                    Value::Integer(v) => *v as f64,
-                    Value::Real(v) => *v,
+                    Value::Integer(value) => *value as f64,
+                    Value::Real(value) => *value,
                     _ => 0.0,
                 };
                 tokens.push(Token {
@@ -268,33 +295,44 @@ fn lex_expression(source: &str, span: Span, modules: &[Module]) -> Result<Vec<To
         }
         if is_identifier_start(ch) {
             let start = at;
-            at += 1;
-            while at < chars.len() && is_identifier_continue(chars[at]) {
-                at += 1;
+            at += ch.len_utf8();
+            while source_char_at(source, at).is_some_and(is_identifier_continue) {
+                at += source_char_at(source, at)
+                    .expect("identifier offset must point to a character")
+                    .len_utf8();
             }
-            let mut words = vec![chars[start..at].iter().collect::<String>()];
+            let mut words = vec![source[start..at].to_owned()];
             loop {
                 let whitespace = at;
-                while at < chars.len() && chars[at].is_whitespace() {
-                    at += 1;
+                while source_char_at(source, at).is_some_and(char::is_whitespace) {
+                    at += source_char_at(source, at)
+                        .expect("whitespace offset must point to a character")
+                        .len_utf8();
                 }
-                if at == whitespace || at >= chars.len() || !is_identifier_start(chars[at]) {
+                let Some(next_character) = source_char_at(source, at) else {
+                    at = whitespace;
+                    break;
+                };
+                if at == whitespace || !is_identifier_start(next_character) {
                     at = whitespace;
                     break;
                 }
                 let next_start = at;
-                at += 1;
-                while at < chars.len() && is_identifier_continue(chars[at]) {
-                    at += 1;
+                at += next_character.len_utf8();
+                while source_char_at(source, at).is_some_and(is_identifier_continue) {
+                    at += source_char_at(source, at)
+                        .expect("identifier offset must point to a character")
+                        .len_utf8();
                 }
-                let next_word = chars[next_start..at].iter().collect::<String>();
+                let next_word = source[next_start..at].to_owned();
                 let normalized_word = normalize(&next_word);
-                if normalized_word == "не" && !words.iter().any(|word| normalize(word) == "не")
-                {
-                    while at < chars.len() && chars[at].is_whitespace() {
-                        at += 1;
+                if normalized_word == "не" && !words.iter().any(|word| normalize(word) == "не") {
+                    while source_char_at(source, at).is_some_and(char::is_whitespace) {
+                        at += source_char_at(source, at)
+                            .expect("whitespace offset must point to a character")
+                            .len_utf8();
                     }
-                    if at < chars.len() && is_identifier_start(chars[at]) {
+                    if source_char_at(source, at).is_some_and(is_identifier_start) {
                         words.push(next_word);
                         continue;
                     }
@@ -308,16 +346,16 @@ fn lex_expression(source: &str, span: Span, modules: &[Module]) -> Result<Vec<To
                 words.push(next_word);
             }
             let name = normalize(&words.join(" "));
-            let call_follows = chars[at..]
-                .iter()
-                .skip_while(|ch| ch.is_whitespace())
-                .next()
-                == Some(&'(');
+            let mut after_name = at;
+            while source_char_at(source, after_name).is_some_and(char::is_whitespace) {
+                after_name += source_char_at(source, after_name)
+                    .expect("whitespace offset must point to a character")
+                    .len_utf8();
+            }
+            let call_follows = source_char_at(source, after_name) == Some('(');
             let kind = match name.as_str() {
-                "да" => TokenKind::Literal(Value::Boolean(true)),
-                "нет" => TokenKind::Literal(Value::Boolean(false)),
-                "истина" => TokenKind::Literal(Value::Boolean(true)),
-                "ложь" => TokenKind::Literal(Value::Boolean(false)),
+                "да" | "истина" => TokenKind::Literal(Value::Boolean(true)),
+                "нет" | "ложь" => TokenKind::Literal(Value::Boolean(false)),
                 "и" => TokenKind::And,
                 "или" => TokenKind::Or,
                 "не" => TokenKind::Not,
@@ -391,40 +429,74 @@ fn lex_expression(source: &str, span: Span, modules: &[Module]) -> Result<Vec<To
             tokens.push(Token { kind, column });
             continue;
         }
-        let next = chars.get(at + 1).copied();
-        let (kind, width) = match (ch, next) {
-            ('<', Some('=')) => (TokenKind::LessEqual, 2),
-            ('>', Some('=')) => (TokenKind::GreaterEqual, 2),
-            ('<', Some('>')) | ('!', Some('=')) => (TokenKind::NotEqual, 2),
-            ('*', Some('*')) => (TokenKind::Power, 2),
-            ('+', _) => (TokenKind::Plus, 1),
-            ('-', _) => (TokenKind::Minus, 1),
-            ('*' | '×', _) => (TokenKind::Star, 1),
-            ('/' | '÷', _) => (TokenKind::Slash, 1),
-            ('=', _) => (TokenKind::Equal, 1),
-            ('<', _) => (TokenKind::Less, 1),
-            ('>', _) => (TokenKind::Greater, 1),
-            ('(', _) => (TokenKind::LeftParen, 1),
-            (')', _) => (TokenKind::RightParen, 1),
-            ('[', _) => (TokenKind::LeftBracket, 1),
-            (']', _) => (TokenKind::RightBracket, 1),
-            (':', _) => (TokenKind::Colon, 1),
-            (',', _) => (TokenKind::Comma, 1),
-            _ => {
-                return Err(error(
-                    Span { column, ..span },
-                    format!("unsupported character `{ch}` in expression"),
-                ));
-            }
+        let next = source_char_at(source, at + ch.len_utf8());
+        let paired = match (ch, next) {
+            ('<', Some('=')) => Some((TokenKind::LessEqual, 2)),
+            ('>', Some('=')) => Some((TokenKind::GreaterEqual, 2)),
+            ('<', Some('>')) | ('!', Some('=')) => Some((TokenKind::NotEqual, 2)),
+            ('*', Some('*')) => Some((TokenKind::Power, 2)),
+            ('+', _) => Some((TokenKind::Plus, 1)),
+            ('-', _) => Some((TokenKind::Minus, 1)),
+            ('*' | '×', _) => Some((TokenKind::Star, 1)),
+            ('/' | '÷', _) => Some((TokenKind::Slash, 1)),
+            ('=', _) => Some((TokenKind::Equal, 1)),
+            ('<', _) => Some((TokenKind::Less, 1)),
+            ('>', _) => Some((TokenKind::Greater, 1)),
+            ('(', _) => Some((TokenKind::LeftParen, 1)),
+            (')', _) => Some((TokenKind::RightParen, 1)),
+            ('[', _) => Some((TokenKind::LeftBracket, 1)),
+            (']', _) => Some((TokenKind::RightBracket, 1)),
+            (':', _) => Some((TokenKind::Colon, 1)),
+            (',', _) => Some((TokenKind::Comma, 1)),
+            _ => None,
         };
-        at += width;
+        let Some((kind, character_width)) = paired else {
+            return Err(error(
+                Span { column, ..span },
+                format!("unsupported character `{ch}` in expression"),
+            ));
+        };
+        at += if character_width == 2 {
+            2
+        } else {
+            ch.len_utf8()
+        };
         tokens.push(Token { kind, column });
     }
     tokens.push(Token {
         kind: TokenKind::End,
-        column: source.chars().count() + 1,
+        column: token_column + source[column_base_byte..].chars().count(),
     });
     Ok(tokens)
+}
+#[cfg(test)]
+mod lexer_tests {
+    use super::{Span, TokenKind, lex_expression};
+    use crate::reference::Value;
+
+    #[test]
+    fn token_columns_use_unicode_scalar_offsets() {
+        let tokens = lex_expression("а + 1", Span::default(), &[])
+            .expect("expression should tokenize");
+
+        assert_eq!(tokens[0].column, 1);
+        assert!(matches!(&tokens[0].kind, TokenKind::Identifier(name) if name == "а"));
+        assert_eq!(tokens[1].column, 3);
+        assert_eq!(tokens[1].kind, TokenKind::Plus);
+        assert_eq!(tokens[2].column, 5);
+        assert!(matches!(tokens[2].kind, TokenKind::Literal(_)));
+    }
+
+    #[test]
+    fn multiple_string_escapes_keep_the_segments_between_them() {
+        let tokens = lex_expression("\"before\\nmid\\tend\"", Span::default(), &[])
+            .expect("expression should tokenize");
+
+        assert!(matches!(
+            &tokens[0].kind,
+            TokenKind::Literal(Value::String(value)) if value == "before\nmid\tend"
+        ));
+    }
 }
 
 struct ExpressionParser {

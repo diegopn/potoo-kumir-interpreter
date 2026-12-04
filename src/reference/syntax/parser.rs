@@ -1614,12 +1614,11 @@ fn valid_name(name: &str) -> bool {
 fn split_assignment(source: &str) -> Option<(&str, &str)> {
     let mut quote = None;
     let mut depth = 0usize;
-    let chars: Vec<(usize, char)> = source.char_indices().collect();
-    let mut i = 0usize;
-    while i < chars.len() {
-        let (byte, ch) = chars[i];
+    let mut previous = None;
+    let mut chars = source.char_indices().peekable();
+    while let Some((byte, ch)) = chars.next() {
         if let Some(q) = quote {
-            if ch == q && (i == 0 || chars[i - 1].1 != '\\') {
+            if ch == q && previous != Some('\\') {
                 quote = None;
             }
         } else {
@@ -1627,13 +1626,13 @@ fn split_assignment(source: &str) -> Option<(&str, &str)> {
                 '"' | '\'' => quote = Some(ch),
                 '(' | '[' => depth += 1,
                 ')' | ']' => depth = depth.saturating_sub(1),
-                ':' if depth == 0 && chars.get(i + 1).is_some_and(|(_, next)| *next == '=') => {
+                ':' if depth == 0 && chars.peek().is_some_and(|(_, next)| *next == '=') => {
                     return Some((&source[..byte], &source[byte + 2..]));
                 }
                 _ => {}
             }
         }
-        i += 1;
+        previous = Some(ch);
     }
     None
 }

@@ -1191,9 +1191,6 @@ fn statement_span(stmt: &Stmt) -> Span {
     }
 }
 
-fn source_column(source: &str, char_index: usize) -> usize {
-    source.chars().take(char_index).count() + 1
-}
 fn normalize(source: &str) -> String {
     source
         .chars()
