@@ -9,6 +9,9 @@ homepage = "https://diegopn.github.io/potoo-site/manual/kumir/"
 readme = "README.md"
 description = "A host-driven interpreter for a documented subset of the Kumir 2 school algorithmic language."
 
+[profile.release]
+strip = "symbols"
+
 [lib]
 name = "potoo_kumir_interpreter"
 path = "src/lib.rs"

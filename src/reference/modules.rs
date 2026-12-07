@@ -1,4 +1,6 @@
-fn modules_for_name(name: &str, enabled: &[Module]) -> Option<Module> {
+use super::*;
+
+pub(super) fn modules_for_name(name: &str, enabled: &[Module]) -> Option<Module> {
     let name = normalize(name);
     enabled.iter().copied().find(|module| {
         module_expression_names(*module)
@@ -7,7 +9,10 @@ fn modules_for_name(name: &str, enabled: &[Module]) -> Option<Module> {
     })
 }
 
-fn match_prefixed_module_name(source: &str, enabled: &[Module]) -> Option<(Module, &'static str)> {
+pub(super) fn match_prefixed_module_name(
+    source: &str,
+    enabled: &[Module],
+) -> Option<(Module, &'static str)> {
     let mut names = enabled
         .iter()
         .flat_map(|module| {
@@ -23,7 +28,7 @@ fn match_prefixed_module_name(source: &str, enabled: &[Module]) -> Option<(Modul
         .find(|(_, name)| starts_prefixed_name(source, name))
 }
 
-fn starts_prefixed_name(source: &str, name: &str) -> bool {
+pub(super) fn starts_prefixed_name(source: &str, name: &str) -> bool {
     let source = normalize(source);
     let name = normalize(name);
     source == name
@@ -38,7 +43,7 @@ fn starts_prefixed_name(source: &str, name: &str) -> bool {
         })
 }
 
-fn module_expression_names(module: Module) -> &'static [&'static str] {
+pub(super) fn module_expression_names(module: Module) -> &'static [&'static str] {
     match module {
         Module::Robot => &[
             "слева стена",
@@ -113,7 +118,7 @@ fn module_expression_names(module: Module) -> &'static [&'static str] {
     }
 }
 
-fn module_zero_argument_names(module: Module) -> &'static [&'static str] {
+pub(super) fn module_zero_argument_names(module: Module) -> &'static [&'static str] {
     match module {
         Module::Robot => &[
             "слева стена",
@@ -165,7 +170,7 @@ fn module_zero_argument_names(module: Module) -> &'static [&'static str] {
     }
 }
 
-fn keyboard_key_code(name: &str) -> Option<i32> {
+pub(super) fn keyboard_key_code(name: &str) -> Option<i32> {
     let name = normalize(name);
     let key = name.strip_prefix("кл_")?;
     let special = match key {
@@ -240,7 +245,10 @@ fn keyboard_key_code(name: &str) -> Option<i32> {
     Some(latin as i32)
 }
 
-fn match_module_query(source: &str, enabled: &[Module]) -> Option<(Module, &'static str)> {
+pub(super) fn match_module_query(
+    source: &str,
+    enabled: &[Module],
+) -> Option<(Module, &'static str)> {
     let key = normalize(source);
     let module = modules_for_name(&key, enabled)?;
     let name = module_zero_argument_names(module)
@@ -249,7 +257,7 @@ fn match_module_query(source: &str, enabled: &[Module]) -> Option<(Module, &'sta
     Some((module, *name))
 }
 
-fn split_module_marker(value: &str) -> (Module, String) {
+pub(super) fn split_module_marker(value: &str) -> (Module, String) {
     let value = value.trim_start_matches('@');
     let (module_name, command) = value.split_once(':').unwrap_or(("", value));
     let module = Module::from_name(module_name)
@@ -272,7 +280,7 @@ fn split_module_marker(value: &str) -> (Module, String) {
     (module, command.to_owned())
 }
 
-fn parse_module_statement(
+pub(super) fn parse_module_statement(
     source: &str,
     span: Span,
     enabled: &[Module],
@@ -313,7 +321,7 @@ fn parse_module_statement(
     Ok(None)
 }
 
-fn parse_file_statement(
+pub(super) fn parse_file_statement(
     source: &str,
     span: Span,
     enabled: &[Module],
@@ -330,7 +338,7 @@ fn parse_file_statement(
     Ok(None)
 }
 
-fn parse_named_call(
+pub(super) fn parse_named_call(
     source: &str,
     span: Span,
     modules: &[Module],
@@ -370,7 +378,7 @@ fn parse_named_call(
     Ok(None)
 }
 
-fn parse_zero_argument_call(source: &str, modules: &[Module]) -> Option<String> {
+pub(super) fn parse_zero_argument_call(source: &str, modules: &[Module]) -> Option<String> {
     let name = normalize(source);
     if name == "время" {
         return Some(name);
@@ -383,7 +391,7 @@ fn parse_zero_argument_call(source: &str, modules: &[Module]) -> Option<String> 
     None
 }
 
-fn parse_specific_call(
+pub(super) fn parse_specific_call(
     source: &str,
     name: &str,
     span: Span,
@@ -406,7 +414,7 @@ fn parse_specific_call(
     Ok(Some((normalize(name), args)))
 }
 
-fn file_function_names() -> &'static [&'static str] {
+pub(super) fn file_function_names() -> &'static [&'static str] {
     &[
         "открыть на чтение",
         "открыть на запись",
@@ -432,7 +440,7 @@ fn file_function_names() -> &'static [&'static str] {
     ]
 }
 
-fn parse_call_statement(
+pub(super) fn parse_call_statement(
     source: &str,
     span: Span,
     modules: &[Module],
@@ -456,7 +464,7 @@ fn parse_call_statement(
     Ok(Some((name, args)))
 }
 
-fn module_command_names(module: Module) -> &'static [&'static str] {
+pub(super) fn module_command_names(module: Module) -> &'static [&'static str] {
     match module {
         Module::Robot => &[
             "закрасить",
@@ -590,7 +598,7 @@ fn module_command_names(module: Module) -> &'static [&'static str] {
     }
 }
 
-fn module_argument_modes(
+pub(super) fn module_argument_modes(
     module: Module,
     name: &str,
     argument_count: usize,
@@ -608,7 +616,7 @@ fn module_argument_modes(
     modes
 }
 
-fn module_expected_arity(module: Module, name: &str) -> Option<usize> {
+pub(super) fn module_expected_arity(module: Module, name: &str) -> Option<usize> {
     let name = normalize(name);
     let matches = |names: &[&str]| names.iter().any(|candidate| normalize(candidate) == name);
     match module {

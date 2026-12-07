@@ -1,0 +1,589 @@
+use super::*;
+
+impl<H: Host> Interpreter<H> {
+    pub(super) fn update_globals_from_frame(
+        &mut self,
+        variables: &BTreeMap<String, Value>,
+        program: &Program,
+    ) {
+        for name in program.global_declarations.keys() {
+            if let Some(value) = variables.get(name) {
+                self.globals.insert(name.clone(), value.clone());
+            }
+        }
+    }
+
+    pub(super) fn copy_globals_to_frame(
+        &self,
+        variables: &mut BTreeMap<String, Value>,
+        program: &Program,
+    ) {
+        for name in program.global_declarations.keys() {
+            if let Some(value) = self.globals.get(name) {
+                variables.insert(name.clone(), value.clone());
+            }
+        }
+    }
+
+    pub(super) fn run_algorithm(
+        &mut self,
+        name: &str,
+        arguments: Vec<Value>,
+        program: &Program,
+        call_span: Span,
+    ) -> Result<AlgorithmInvocation, RuntimeError> {
+        if self.recursion >= 1024 {
+            return Err(runtime_error(
+                call_span,
+                "algorithm recursion limit exceeded",
+            ));
+        }
+        let algorithm = program
+            .algorithms
+            .get(&normalize(name))
+            .ok_or_else(|| runtime_error(call_span, format!("unknown algorithm `{name}`")))?;
+        if arguments.len() != algorithm.parameters.len() {
+            return Err(runtime_error(
+                call_span,
+                format!(
+                    "algorithm `{name}` expects {} argument(s), got {}",
+                    algorithm.parameters.len(),
+                    arguments.len()
+                ),
+            ));
+        }
+        let outermost = self.recursion == 0;
+        self.recursion += 1;
+        let result = (|| {
+            let mut variables = self.globals.clone();
+            for (parameter, value) in algorithm.parameters.iter().zip(arguments) {
+                let value =
+                    if parameter.mode == ParameterMode::Result && matches!(value, Value::Void) {
+                        Value::Void
+                    } else {
+                        assign_value(value, &parameter.ty, call_span)?
+                    };
+                variables.insert(normalize(&parameter.name), value);
+            }
+            for (key, declaration) in &algorithm.declarations {
+                if algorithm.body_declarations.contains(key) {
+                    continue;
+                }
+                if variables.contains_key(key) {
+                    continue;
+                }
+                variables.insert(
+                    key.clone(),
+                    if key == "знач" && algorithm.result.is_some() {
+                        Value::Void
+                    } else {
+                        undefined_value(&declaration.ty)
+                    },
+                );
+                if let Some(initial) = &declaration.initial {
+                    let value = self.evaluate(initial, &mut variables, program, call_span)?;
+                    let value = assign_value(value, &declaration.ty, call_span)?;
+                    variables.insert(key.clone(), value);
+                }
+            }
+            for condition in &algorithm.preconditions {
+                if !truthy(
+                    self.evaluate(condition, &mut variables, program, call_span)?,
+                    call_span,
+                )? {
+                    return Err(runtime_error(call_span, "algorithm precondition failed"));
+                }
+            }
+            let executed = self.execute_block(&algorithm.body, &algorithm, program, &mut variables);
+            self.update_globals_from_frame(&variables, program);
+            if outermost {
+                self.last_variables = variables.clone();
+            }
+            let flow = executed?;
+            if !matches!(flow, Flow::Stop | Flow::Exit) {
+                for condition in &algorithm.postconditions {
+                    if !truthy(
+                        self.evaluate(condition, &mut variables, program, call_span)?,
+                        call_span,
+                    )? {
+                        return Err(runtime_error(call_span, "algorithm postcondition failed"));
+                    }
+                }
+            }
+            let value = if let Some(result_type) = &algorithm.result {
+                let value = variables.get("знач").cloned().unwrap_or(Value::Void);
+                assign_value(value, result_type, call_span)?
+            } else {
+                Value::Void
+            };
+            let outputs = algorithm
+                .parameters
+                .iter()
+                .map(|parameter| match parameter.mode {
+                    ParameterMode::Argument => None,
+                    ParameterMode::Result | ParameterMode::ArgumentResult => {
+                        variables.get(&normalize(&parameter.name)).cloned()
+                    }
+                })
+                .collect();
+            Ok(AlgorithmInvocation { value, outputs })
+        })();
+        self.recursion -= 1;
+        result
+    }
+
+    fn invoke_algorithm(
+        &mut self,
+        name: &str,
+        arguments: &[Expr],
+        caller_algorithm: &Algorithm,
+        variables: &mut BTreeMap<String, Value>,
+        program: &Program,
+        span: Span,
+    ) -> Result<Value, RuntimeError> {
+        let callee = program
+            .algorithms
+            .get(&normalize(name))
+            .ok_or_else(|| runtime_error(span, format!("unknown algorithm `{name}`")))?;
+        if arguments.len() != callee.parameters.len() {
+            return Err(runtime_error(
+                span,
+                format!(
+                    "algorithm `{name}` expects {} argument(s), got {}",
+                    callee.parameters.len(),
+                    arguments.len()
+                ),
+            ));
+        }
+        let mut values = Vec::with_capacity(arguments.len());
+        self.update_globals_from_frame(variables, program);
+        for (parameter, argument) in callee.parameters.iter().zip(arguments) {
+            let value = match parameter.mode {
+                ParameterMode::Argument => self.evaluate(argument, variables, program, span)?,
+                ParameterMode::ArgumentResult => {
+                    self.evaluate(argument, variables, program, span)?
+                }
+                ParameterMode::Result => match argument {
+                    Expr::Variable(_, _) | Expr::Index(_, _) => Value::Void,
+                    _ => {
+                        return Err(runtime_error(
+                            span,
+                            "result argument must be an assignable variable",
+                        ));
+                    }
+                },
+            };
+            if matches!(
+                parameter.mode,
+                ParameterMode::Result | ParameterMode::ArgumentResult
+            ) && !matches!(argument, Expr::Variable(_, _) | Expr::Index(_, _))
+            {
+                return Err(runtime_error(
+                    span,
+                    "result argument must be an assignable variable",
+                ));
+            }
+            values.push(
+                if parameter.mode == ParameterMode::Result && matches!(value, Value::Void) {
+                    Value::Void
+                } else {
+                    assign_value(value, &parameter.ty, span)?
+                },
+            );
+        }
+        let invocation = self.run_algorithm(name, values, program, span)?;
+        self.copy_globals_to_frame(variables, program);
+        for ((parameter, argument), output) in callee
+            .parameters
+            .iter()
+            .zip(arguments)
+            .zip(invocation.outputs)
+        {
+            if let Some(output) = output {
+                self.assign_target(argument, output, caller_algorithm, variables, program, span)?;
+            }
+            let _ = parameter;
+        }
+        Ok(invocation.value)
+    }
+
+    pub(super) fn execute_block(
+        &mut self,
+        body: &[Stmt],
+        algorithm: &Algorithm,
+        program: &Program,
+        variables: &mut BTreeMap<String, Value>,
+    ) -> Result<Flow, RuntimeError> {
+        for stmt in body {
+            if self.stopped {
+                return Ok(Flow::Stop);
+            }
+            self.tick(statement_span(stmt))?;
+            let flow = match stmt {
+                Stmt::Declare { declarations, span } => {
+                    for (name, declaration) in declarations {
+                        variables.insert(name.clone(), undefined_value(&declaration.ty));
+                        if let Some(initial) = &declaration.initial {
+                            let value = self.evaluate(initial, variables, program, *span)?;
+                            variables
+                                .insert(name.clone(), assign_value(value, &declaration.ty, *span)?);
+                        }
+                    }
+                    Flow::Continue
+                }
+                Stmt::Assign {
+                    target,
+                    value,
+                    span,
+                } => {
+                    let result = self.evaluate(value, variables, program, *span)?;
+                    if let Expr::Variable(name, _) = target {
+                        if normalize(name) == algorithm.name {
+                            if let Some(ty) = &algorithm.result {
+                                variables
+                                    .insert("знач".to_owned(), assign_value(result, ty, *span)?);
+                                continue;
+                            }
+                        }
+                        if algorithm
+                            .declarations
+                            .get(name)
+                            .or_else(|| program.global_declarations.get(name))
+                            .is_some_and(|declaration| declaration.constant)
+                        {
+                            return Err(runtime_error(
+                                *span,
+                                format!("cannot assign to constant `{name}`"),
+                            ));
+                        }
+                    }
+                    self.assign_target(target, result, algorithm, variables, program, *span)?;
+                    Flow::Continue
+                }
+                Stmt::Input { targets, span } => {
+                    let explicit_file = match targets.first() {
+                        Some(InputPart::Target(target))
+                            if self
+                                .target_type(target, algorithm, variables, program, *span)?
+                                == Type::File =>
+                        {
+                            match self.evaluate(target, variables, program, *span)? {
+                                Value::File(handle) => Some(Value::File(handle)),
+                                _ => {
+                                    return Err(runtime_error(
+                                        *span,
+                                        "file input target does not contain an open file",
+                                    ));
+                                }
+                            }
+                        }
+                        _ => None,
+                    };
+                    let file_handle = explicit_file.clone().or_else(|| self.routed_input.clone());
+                    let input_parts = if explicit_file.is_some() {
+                        &targets[1..]
+                    } else {
+                        targets.as_slice()
+                    };
+                    let mut input_groups = Vec::new();
+                    let mut current_group = Vec::new();
+                    for part in input_parts {
+                        match part {
+                            InputPart::Target(target) => current_group.push(target.clone()),
+                            InputPart::Newline if !current_group.is_empty() => {
+                                input_groups.push(std::mem::take(&mut current_group));
+                            }
+                            InputPart::Newline => {}
+                        }
+                    }
+                    if !current_group.is_empty() {
+                        input_groups.push(current_group);
+                    }
+                    for group in input_groups {
+                        let raw_value = if let Some(handle) = &file_handle {
+                            self.host
+                                .file_host()
+                                .ok_or_else(|| {
+                                    runtime_error(*span, "file input needs a configured file host")
+                                })?
+                                .file_request(FileRequest::Read {
+                                    handle: handle.clone(),
+                                })
+                                .map_err(|message| runtime_error(*span, message))?
+                        } else {
+                            Value::String(
+                                self.host
+                                    .input()
+                                    .map_err(|message| runtime_error(*span, message))?,
+                            )
+                        };
+                        let values = split_input_values(&raw_value.to_string())
+                            .map_err(|message| runtime_error(*span, message))?;
+                        if values.len() < group.len() {
+                            return Err(runtime_error(*span, "input line has too few values"));
+                        }
+                        for (target, raw) in group.into_iter().zip(values) {
+                            let ty =
+                                self.target_type(&target, algorithm, variables, program, *span)?;
+                            let value = parse_input(&raw, &ty, *span)?;
+                            self.assign_target(
+                                &target, value, algorithm, variables, program, *span,
+                            )?;
+                        }
+                    }
+                    Flow::Continue
+                }
+                Stmt::Output { values, span } => {
+                    let rendered = values
+                        .iter()
+                        .map(|part| match part {
+                            OutputPart::Value(expr) => {
+                                self.evaluate(expr, variables, program, *span).map(Some)
+                            }
+                            OutputPart::Newline => Ok(None),
+                        })
+                        .collect::<Result<Vec<_>, _>>()?;
+                    let explicit_file = rendered.first().and_then(|value| match value {
+                        Some(Value::File(handle)) => Some(Value::File(handle.clone())),
+                        _ => None,
+                    });
+                    let routed_file = explicit_file.clone().or_else(|| self.routed_output.clone());
+                    if let Some(handle) = routed_file {
+                        let start = usize::from(explicit_file.is_some());
+                        let text = render_output(&rendered[start..]);
+                        self.host
+                            .file_host()
+                            .ok_or_else(|| {
+                                runtime_error(*span, "file output needs a configured file host")
+                            })?
+                            .file_request(FileRequest::Write { handle, text })
+                            .map_err(|message| runtime_error(*span, message))?;
+                    } else {
+                        let text = render_output(&rendered);
+                        self.host
+                            .output(&text)
+                            .map_err(|message| runtime_error(*span, message))?;
+                    }
+                    Flow::Continue
+                }
+                Stmt::Newline { span } => {
+                    self.host
+                        .output("\n")
+                        .map_err(|message| runtime_error(*span, message))?;
+                    Flow::Continue
+                }
+                Stmt::If {
+                    condition,
+                    yes,
+                    no,
+                    span,
+                } => {
+                    let condition =
+                        truthy(self.evaluate(condition, variables, program, *span)?, *span)?;
+                    self.execute_block(
+                        if condition { yes } else { no },
+                        algorithm,
+                        program,
+                        variables,
+                    )?
+                }
+                Stmt::Choose {
+                    value,
+                    branches,
+                    otherwise,
+                    span,
+                } => {
+                    let value = value
+                        .as_ref()
+                        .map(|value| self.evaluate(value, variables, program, *span))
+                        .transpose()?;
+                    let mut selected = None;
+                    for (labels, body) in branches {
+                        for label in labels {
+                            let label = self.evaluate(label, variables, program, *span)?;
+                            let matches = if let Some(value) = &value {
+                                values_equal(value, &label)
+                            } else {
+                                truthy(label, *span)?
+                            };
+                            if matches {
+                                selected = Some(body);
+                                break;
+                            }
+                        }
+                        if selected.is_some() {
+                            break;
+                        }
+                    }
+                    self.execute_block(
+                        selected.unwrap_or(otherwise),
+                        algorithm,
+                        program,
+                        variables,
+                    )?
+                }
+                Stmt::While {
+                    condition,
+                    body,
+                    span,
+                } => {
+                    loop {
+                        self.tick(*span)?;
+                        if !truthy(self.evaluate(condition, variables, program, *span)?, *span)? {
+                            break;
+                        }
+                        match self.execute_block(body, algorithm, program, variables)? {
+                            Flow::Exit => break,
+                            Flow::Continue => {}
+                            flow => return Ok(flow),
+                        }
+                    }
+                    Flow::Continue
+                }
+                Stmt::For {
+                    name,
+                    start,
+                    end,
+                    step,
+                    body,
+                    span,
+                } => {
+                    let start = integer(self.evaluate(start, variables, program, *span)?, *span)?;
+                    let end = integer(self.evaluate(end, variables, program, *span)?, *span)?;
+                    let step = integer(self.evaluate(step, variables, program, *span)?, *span)?;
+                    if step == 0 {
+                        return Err(runtime_error(*span, "counted-loop step cannot be zero"));
+                    }
+                    let mut value = start;
+                    while if step > 0 { value <= end } else { value >= end } {
+                        self.tick(*span)?;
+                        variables.insert(name.clone(), Value::Integer(value));
+                        match self.execute_block(body, algorithm, program, variables)? {
+                            Flow::Exit => break,
+                            Flow::Continue => {}
+                            flow => return Ok(flow),
+                        }
+                        let Some(next) = value.checked_add(step) else {
+                            return Err(runtime_error(*span, "counted-loop value overflowed"));
+                        };
+                        if !(i32::MIN..=i32::MAX).contains(&next) {
+                            return Err(runtime_error(
+                                *span,
+                                "counted-loop value is outside the Kumir integer range",
+                            ));
+                        }
+                        value = next;
+                    }
+                    Flow::Continue
+                }
+                Stmt::Repeat { count, body, span } => {
+                    let count = integer(self.evaluate(count, variables, program, *span)?, *span)?;
+                    for _ in 0..count.max(0) {
+                        self.tick(*span)?;
+                        match self.execute_block(body, algorithm, program, variables)? {
+                            Flow::Exit => break,
+                            Flow::Continue => {}
+                            flow => return Ok(flow),
+                        }
+                    }
+                    Flow::Continue
+                }
+                Stmt::RepeatUntil {
+                    body,
+                    condition,
+                    span,
+                } => loop {
+                    self.tick(*span)?;
+                    match self.execute_block(body, algorithm, program, variables)? {
+                        Flow::Exit => break Flow::Continue,
+                        Flow::Continue => {}
+                        flow => return Ok(flow),
+                    }
+                    if truthy(self.evaluate(condition, variables, program, *span)?, *span)? {
+                        break Flow::Continue;
+                    }
+                },
+                Stmt::Loop { body, span } => loop {
+                    self.tick(*span)?;
+                    match self.execute_block(body, algorithm, program, variables)? {
+                        Flow::Exit => break Flow::Continue,
+                        Flow::Continue => {}
+                        flow => return Ok(flow),
+                    }
+                },
+                Stmt::Exit { .. } => return Ok(Flow::Exit),
+                Stmt::Assert { condition, span } => {
+                    if !truthy(self.evaluate(condition, variables, program, *span)?, *span)? {
+                        return Err(runtime_error(*span, "assertion failed"));
+                    }
+                    Flow::Continue
+                }
+                Stmt::Stop { .. } => {
+                    self.stopped = true;
+                    return Ok(Flow::Stop);
+                }
+                Stmt::Pause { span } => {
+                    self.host
+                        .pause()
+                        .map_err(|message| runtime_error(*span, message))?;
+                    Flow::Continue
+                }
+                Stmt::Call {
+                    name,
+                    arguments,
+                    span,
+                } => {
+                    if self
+                        .call_by_reference_builtin(
+                            name,
+                            arguments,
+                            Some(algorithm),
+                            variables,
+                            program,
+                            *span,
+                        )?
+                        .is_some()
+                    {
+                        Flow::Continue
+                    } else if program.algorithms.contains_key(&normalize(name)) {
+                        let _ = self.invoke_algorithm(
+                            name, arguments, algorithm, variables, program, *span,
+                        )?;
+                        Flow::Continue
+                    } else {
+                        let values = arguments
+                            .iter()
+                            .map(|arg| self.evaluate(arg, variables, program, *span))
+                            .collect::<Result<Vec<_>, _>>()?;
+                        if program.modules.contains(&Module::Files) && is_file_builtin(name) {
+                            let _ = self.call_file(name, values, *span)?;
+                        } else {
+                            let _ = self.call_builtin(name, values, program, *span)?;
+                        }
+                        Flow::Continue
+                    }
+                }
+                Stmt::ModuleCall {
+                    module,
+                    name,
+                    arguments,
+                    span,
+                } => {
+                    self.call_module_statement(
+                        *module, name, arguments, algorithm, variables, program, *span,
+                    )?;
+                    Flow::Continue
+                }
+                Stmt::File { request, span } => {
+                    let _ = self.file_request(request, variables, program, *span)?;
+                    Flow::Continue
+                }
+            };
+            match flow {
+                Flow::Continue => {}
+                other => return Ok(other),
+            }
+        }
+        Ok(Flow::Continue)
+    }
+}

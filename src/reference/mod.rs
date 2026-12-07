@@ -12,10 +12,26 @@ pub const MIN_INTEGER: i32 = i32::MIN;
 pub const MAX_STEPS: usize = 1_000_000;
 pub const MAX_TABLE_ELEMENTS: usize = 1_000_000;
 
-include!("model.rs");
-include!("syntax/parser.rs");
-include!("syntax/expressions.rs");
-include!("modules.rs");
-include!("analysis.rs");
-include!("runtime.rs");
-include!("builtins.rs");
+mod model;
+use model::{
+    Algorithm, BinaryOp, Declaration, Expr, FileExpr, InputPart, OutputPart, SourceLine, Stmt,
+    UnaryOp,
+};
+pub use model::{
+    ArrayValue, Complex, Diagnostic, Execution, ExecutionContext, FileHost, FileRequest, Host,
+    Module, ModuleArgument, ModuleArgumentMode, ModuleCall, ModuleCallResult, ModuleHost,
+    Parameter, ParameterMode, Profile, Program, RuntimeError, Span, Type, Value,
+};
+
+mod syntax;
+pub use syntax::{parse, parse_classic, parse_high_grade};
+use syntax::{parse_expression_list, valid_name};
+
+mod modules;
+use modules::*;
+mod analysis;
+use analysis::*;
+mod runtime;
+pub use runtime::Interpreter;
+mod builtins;
+use builtins::*;

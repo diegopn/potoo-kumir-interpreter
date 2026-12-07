@@ -1,3 +1,5 @@
+use super::*;
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Span {
     pub line: usize,
@@ -192,30 +194,30 @@ pub struct Program {
     pub profile: Profile,
     pub modules: Vec<Module>,
     pub main: String,
-    global_declarations: BTreeMap<String, Declaration>,
-    global_initializers: Vec<(String, Declaration)>,
-    preamble: Vec<Stmt>,
-    algorithms: BTreeMap<String, Algorithm>,
+    pub(super) global_declarations: BTreeMap<String, Declaration>,
+    pub(super) global_initializers: Vec<(String, Declaration)>,
+    pub(super) preamble: Vec<Stmt>,
+    pub(super) algorithms: BTreeMap<String, Algorithm>,
 }
 
 #[derive(Clone, Debug)]
-struct Declaration {
-    ty: Type,
-    initial: Option<Expr>,
-    constant: bool,
+pub(super) struct Declaration {
+    pub(super) ty: Type,
+    pub(super) initial: Option<Expr>,
+    pub(super) constant: bool,
 }
 
 #[derive(Clone, Debug)]
-struct Algorithm {
-    name: String,
-    parameters: Vec<Parameter>,
-    result: Option<Type>,
-    preconditions: Vec<Expr>,
-    postconditions: Vec<Expr>,
-    declarations: BTreeMap<String, Declaration>,
-    body_declarations: BTreeSet<String>,
-    body: Vec<Stmt>,
-    span: Span,
+pub(super) struct Algorithm {
+    pub(super) name: String,
+    pub(super) parameters: Vec<Parameter>,
+    pub(super) result: Option<Type>,
+    pub(super) preconditions: Vec<Expr>,
+    pub(super) postconditions: Vec<Expr>,
+    pub(super) declarations: BTreeMap<String, Declaration>,
+    pub(super) body_declarations: BTreeSet<String>,
+    pub(super) body: Vec<Stmt>,
+    pub(super) span: Span,
 }
 
 impl Program {
@@ -365,13 +367,13 @@ pub trait Host {
 }
 
 #[derive(Clone, Debug)]
-struct SourceLine {
-    number: usize,
-    text: String,
+pub(super) struct SourceLine {
+    pub(super) number: usize,
+    pub(super) text: String,
 }
 
 #[derive(Clone, Debug)]
-enum Stmt {
+pub(super) enum Stmt {
     Declare {
         declarations: Vec<(String, Declaration)>,
         span: Span,
@@ -462,24 +464,24 @@ enum Stmt {
 }
 
 #[derive(Clone, Debug)]
-enum OutputPart {
+pub(super) enum OutputPart {
     Value(Expr),
     Newline,
 }
 
 #[derive(Clone, Debug)]
-enum InputPart {
+pub(super) enum InputPart {
     Target(Expr),
     Newline,
 }
 
 #[derive(Clone, Debug)]
-enum FileExpr {
+pub(super) enum FileExpr {
     Call(String, Vec<Expr>),
 }
 
 #[derive(Clone, Debug)]
-enum Expr {
+pub(super) enum Expr {
     Literal(Value),
     Variable(String, Span),
     Index(Box<Expr>, Vec<Expr>),
@@ -491,14 +493,14 @@ enum Expr {
 }
 
 #[derive(Clone, Copy, Debug)]
-enum UnaryOp {
+pub(super) enum UnaryOp {
     Negate,
     Not,
     Positive,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum BinaryOp {
+pub(super) enum BinaryOp {
     Add,
     Subtract,
     Multiply,
