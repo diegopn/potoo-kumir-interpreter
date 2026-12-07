@@ -138,3 +138,10 @@ fn repeated_algorithm_calls_keep_result_parameter_values() {
 
     assert_eq!(execute_and_capture_output(source), "200");
 }
+
+#[test]
+fn counted_loop_preserves_accumulated_output() {
+    let source = "алг\nнач\n  цел i, total\n  total := 0\n  нц для i от 1 до 3\n    total := total + i\n  кц\n  вывод total\nкон";
+
+    assert_eq!(execute_and_capture_output(source), "6");
+}

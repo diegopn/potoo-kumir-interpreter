@@ -221,14 +221,7 @@ impl<H: Host> Interpreter<H> {
             self.tick(statement_span(stmt))?;
             let flow = match stmt {
                 Stmt::Declare { declarations, span } => {
-                    for (name, declaration) in declarations {
-                        variables.insert(name.clone(), undefined_value(&declaration.ty));
-                        if let Some(initial) = &declaration.initial {
-                            let value = self.evaluate(initial, variables, program, *span)?;
-                            variables
-                                .insert(name.clone(), assign_value(value, &declaration.ty, *span)?);
-                        }
-                    }
+                    self.execute_declaration(declarations, *span, program, variables)?;
                     Flow::Continue
                 }
                 Stmt::Assign {
@@ -236,28 +229,7 @@ impl<H: Host> Interpreter<H> {
                     value,
                     span,
                 } => {
-                    let result = self.evaluate(value, variables, program, *span)?;
-                    if let Expr::Variable(name, _) = target {
-                        if normalize(name) == algorithm.name {
-                            if let Some(ty) = &algorithm.result {
-                                variables
-                                    .insert("знач".to_owned(), assign_value(result, ty, *span)?);
-                                continue;
-                            }
-                        }
-                        if algorithm
-                            .declarations
-                            .get(name)
-                            .or_else(|| program.global_declarations.get(name))
-                            .is_some_and(|declaration| declaration.constant)
-                        {
-                            return Err(runtime_error(
-                                *span,
-                                format!("cannot assign to constant `{name}`"),
-                            ));
-                        }
-                    }
-                    self.assign_target(target, result, algorithm, variables, program, *span)?;
+                    self.execute_assignment(target, value, *span, algorithm, program, variables)?;
                     Flow::Continue
                 }
                 Stmt::Input { targets, span } => {
@@ -333,200 +305,22 @@ impl<H: Host> Interpreter<H> {
                     }
                     Flow::Continue
                 }
-                Stmt::Output { values, span } => {
-                    let rendered = values
-                        .iter()
-                        .map(|part| match part {
-                            OutputPart::Value(expr) => {
-                                self.evaluate(expr, variables, program, *span).map(Some)
-                            }
-                            OutputPart::Newline => Ok(None),
-                        })
-                        .collect::<Result<Vec<_>, _>>()?;
-                    let explicit_file = rendered.first().and_then(|value| match value {
-                        Some(Value::File(handle)) => Some(Value::File(handle.clone())),
-                        _ => None,
-                    });
-                    let routed_file = explicit_file.clone().or_else(|| self.routed_output.clone());
-                    if let Some(handle) = routed_file {
-                        let start = usize::from(explicit_file.is_some());
-                        let text = render_output(&rendered[start..]);
-                        self.host
-                            .file_host()
-                            .ok_or_else(|| {
-                                runtime_error(*span, "file output needs a configured file host")
-                            })?
-                            .file_request(FileRequest::Write { handle, text })
-                            .map_err(|message| runtime_error(*span, message))?;
-                    } else {
-                        let text = render_output(&rendered);
-                        self.host
-                            .output(&text)
-                            .map_err(|message| runtime_error(*span, message))?;
-                    }
+                Stmt::Output { .. } | Stmt::Newline { .. } => {
+                    self.execute_output(stmt, program, variables)?;
                     Flow::Continue
                 }
-                Stmt::Newline { span } => {
-                    self.host
-                        .output("\n")
-                        .map_err(|message| runtime_error(*span, message))?;
-                    Flow::Continue
-                }
-                Stmt::If {
-                    condition,
-                    yes,
-                    no,
-                    span,
-                } => {
-                    let condition =
-                        truthy(self.evaluate(condition, variables, program, *span)?, *span)?;
-                    self.execute_block(
-                        if condition { yes } else { no },
-                        algorithm,
-                        program,
-                        variables,
-                    )?
-                }
-                Stmt::Choose {
-                    value,
-                    branches,
-                    otherwise,
-                    span,
-                } => {
-                    let value = value
-                        .as_ref()
-                        .map(|value| self.evaluate(value, variables, program, *span))
-                        .transpose()?;
-                    let mut selected = None;
-                    for (labels, body) in branches {
-                        for label in labels {
-                            let label = self.evaluate(label, variables, program, *span)?;
-                            let matches = if let Some(value) = &value {
-                                values_equal(value, &label)
-                            } else {
-                                truthy(label, *span)?
-                            };
-                            if matches {
-                                selected = Some(body);
-                                break;
-                            }
-                        }
-                        if selected.is_some() {
-                            break;
-                        }
-                    }
-                    self.execute_block(
-                        selected.unwrap_or(otherwise),
-                        algorithm,
-                        program,
-                        variables,
-                    )?
-                }
-                Stmt::While {
-                    condition,
-                    body,
-                    span,
-                } => {
-                    loop {
-                        self.tick(*span)?;
-                        if !truthy(self.evaluate(condition, variables, program, *span)?, *span)? {
-                            break;
-                        }
-                        match self.execute_block(body, algorithm, program, variables)? {
-                            Flow::Exit => break,
-                            Flow::Continue => {}
-                            flow => return Ok(flow),
-                        }
-                    }
-                    Flow::Continue
-                }
-                Stmt::For {
-                    name,
-                    start,
-                    end,
-                    step,
-                    body,
-                    span,
-                } => {
-                    let start = integer(self.evaluate(start, variables, program, *span)?, *span)?;
-                    let end = integer(self.evaluate(end, variables, program, *span)?, *span)?;
-                    let step = integer(self.evaluate(step, variables, program, *span)?, *span)?;
-                    if step == 0 {
-                        return Err(runtime_error(*span, "counted-loop step cannot be zero"));
-                    }
-                    let mut value = start;
-                    while if step > 0 { value <= end } else { value >= end } {
-                        self.tick(*span)?;
-                        variables.insert(name.clone(), Value::Integer(value));
-                        match self.execute_block(body, algorithm, program, variables)? {
-                            Flow::Exit => break,
-                            Flow::Continue => {}
-                            flow => return Ok(flow),
-                        }
-                        let Some(next) = value.checked_add(step) else {
-                            return Err(runtime_error(*span, "counted-loop value overflowed"));
-                        };
-                        if !(i32::MIN..=i32::MAX).contains(&next) {
-                            return Err(runtime_error(
-                                *span,
-                                "counted-loop value is outside the Kumir integer range",
-                            ));
-                        }
-                        value = next;
-                    }
-                    Flow::Continue
-                }
-                Stmt::Repeat { count, body, span } => {
-                    let count = integer(self.evaluate(count, variables, program, *span)?, *span)?;
-                    for _ in 0..count.max(0) {
-                        self.tick(*span)?;
-                        match self.execute_block(body, algorithm, program, variables)? {
-                            Flow::Exit => break,
-                            Flow::Continue => {}
-                            flow => return Ok(flow),
-                        }
-                    }
-                    Flow::Continue
-                }
-                Stmt::RepeatUntil {
-                    body,
-                    condition,
-                    span,
-                } => loop {
-                    self.tick(*span)?;
-                    match self.execute_block(body, algorithm, program, variables)? {
-                        Flow::Exit => break Flow::Continue,
-                        Flow::Continue => {}
-                        flow => return Ok(flow),
-                    }
-                    if truthy(self.evaluate(condition, variables, program, *span)?, *span)? {
-                        break Flow::Continue;
-                    }
-                },
-                Stmt::Loop { body, span } => loop {
-                    self.tick(*span)?;
-                    match self.execute_block(body, algorithm, program, variables)? {
-                        Flow::Exit => break Flow::Continue,
-                        Flow::Continue => {}
-                        flow => return Ok(flow),
-                    }
-                },
-                Stmt::Exit { .. } => return Ok(Flow::Exit),
-                Stmt::Assert { condition, span } => {
-                    if !truthy(self.evaluate(condition, variables, program, *span)?, *span)? {
-                        return Err(runtime_error(*span, "assertion failed"));
-                    }
-                    Flow::Continue
-                }
-                Stmt::Stop { .. } => {
-                    self.stopped = true;
-                    return Ok(Flow::Stop);
-                }
-                Stmt::Pause { span } => {
-                    self.host
-                        .pause()
-                        .map_err(|message| runtime_error(*span, message))?;
-                    Flow::Continue
+                Stmt::If { .. }
+                | Stmt::Choose { .. }
+                | Stmt::While { .. }
+                | Stmt::For { .. }
+                | Stmt::Repeat { .. }
+                | Stmt::RepeatUntil { .. }
+                | Stmt::Loop { .. }
+                | Stmt::Exit { .. }
+                | Stmt::Assert { .. }
+                | Stmt::Stop { .. }
+                | Stmt::Pause { .. } => {
+                    self.execute_control(stmt, algorithm, program, variables)?
                 }
                 Stmt::Call {
                     name,
@@ -585,5 +379,265 @@ impl<H: Host> Interpreter<H> {
             }
         }
         Ok(Flow::Continue)
+    }
+
+    fn execute_declaration(
+        &mut self,
+        declarations: &[(String, Declaration)],
+        span: Span,
+        program: &Program,
+        variables: &mut BTreeMap<String, Value>,
+    ) -> Result<(), RuntimeError> {
+        for (name, declaration) in declarations {
+            variables.insert(name.clone(), undefined_value(&declaration.ty));
+            if let Some(initial) = &declaration.initial {
+                let value = self.evaluate(initial, variables, program, span)?;
+                variables.insert(name.clone(), assign_value(value, &declaration.ty, span)?);
+            }
+        }
+        Ok(())
+    }
+
+    fn execute_assignment(
+        &mut self,
+        target: &Expr,
+        value: &Expr,
+        span: Span,
+        algorithm: &Algorithm,
+        program: &Program,
+        variables: &mut BTreeMap<String, Value>,
+    ) -> Result<(), RuntimeError> {
+        let result = self.evaluate(value, variables, program, span)?;
+        if let Expr::Variable(name, _) = target {
+            if normalize(name) == algorithm.name {
+                if let Some(ty) = &algorithm.result {
+                    variables.insert("знач".to_owned(), assign_value(result, ty, span)?);
+                    return Ok(());
+                }
+            }
+            if algorithm
+                .declarations
+                .get(name)
+                .or_else(|| program.global_declarations.get(name))
+                .is_some_and(|declaration| declaration.constant)
+            {
+                return Err(runtime_error(
+                    span,
+                    format!("cannot assign to constant `{name}`"),
+                ));
+            }
+        }
+        self.assign_target(target, result, algorithm, variables, program, span)
+    }
+
+    fn execute_output(
+        &mut self,
+        stmt: &Stmt,
+        program: &Program,
+        variables: &mut BTreeMap<String, Value>,
+    ) -> Result<(), RuntimeError> {
+        match stmt {
+            Stmt::Output { values, span } => {
+                let rendered = values
+                    .iter()
+                    .map(|part| match part {
+                        OutputPart::Value(expr) => {
+                            self.evaluate(expr, variables, program, *span).map(Some)
+                        }
+                        OutputPart::Newline => Ok(None),
+                    })
+                    .collect::<Result<Vec<_>, _>>()?;
+                let explicit_file = rendered.first().and_then(|value| match value {
+                    Some(Value::File(handle)) => Some(Value::File(handle.clone())),
+                    _ => None,
+                });
+                let routed_file = explicit_file.clone().or_else(|| self.routed_output.clone());
+                if let Some(handle) = routed_file {
+                    let start = usize::from(explicit_file.is_some());
+                    let text = render_output(&rendered[start..]);
+                    self.host
+                        .file_host()
+                        .ok_or_else(|| {
+                            runtime_error(*span, "file output needs a configured file host")
+                        })?
+                        .file_request(FileRequest::Write { handle, text })
+                        .map_err(|message| runtime_error(*span, message))?;
+                } else {
+                    let text = render_output(&rendered);
+                    self.host
+                        .output(&text)
+                        .map_err(|message| runtime_error(*span, message))?;
+                }
+                Ok(())
+            }
+            Stmt::Newline { span } => self
+                .host
+                .output("\n")
+                .map_err(|message| runtime_error(*span, message)),
+            _ => unreachable!("non-output statement passed to execute_output"),
+        }
+    }
+
+    fn execute_control(
+        &mut self,
+        stmt: &Stmt,
+        algorithm: &Algorithm,
+        program: &Program,
+        variables: &mut BTreeMap<String, Value>,
+    ) -> Result<Flow, RuntimeError> {
+        match stmt {
+            Stmt::If {
+                condition,
+                yes,
+                no,
+                span,
+            } => {
+                let condition =
+                    truthy(self.evaluate(condition, variables, program, *span)?, *span)?;
+                self.execute_block(
+                    if condition { yes } else { no },
+                    algorithm,
+                    program,
+                    variables,
+                )
+            }
+            Stmt::Choose {
+                value,
+                branches,
+                otherwise,
+                span,
+            } => {
+                let value = value
+                    .as_ref()
+                    .map(|value| self.evaluate(value, variables, program, *span))
+                    .transpose()?;
+                let mut selected = None;
+                for (labels, body) in branches {
+                    for label in labels {
+                        let label = self.evaluate(label, variables, program, *span)?;
+                        let matches = if let Some(value) = &value {
+                            values_equal(value, &label)
+                        } else {
+                            truthy(label, *span)?
+                        };
+                        if matches {
+                            selected = Some(body);
+                            break;
+                        }
+                    }
+                    if selected.is_some() {
+                        break;
+                    }
+                }
+                self.execute_block(selected.unwrap_or(otherwise), algorithm, program, variables)
+            }
+            Stmt::While {
+                condition,
+                body,
+                span,
+            } => {
+                loop {
+                    self.tick(*span)?;
+                    if !truthy(self.evaluate(condition, variables, program, *span)?, *span)? {
+                        break;
+                    }
+                    match self.execute_block(body, algorithm, program, variables)? {
+                        Flow::Exit => break,
+                        Flow::Continue => {}
+                        flow => return Ok(flow),
+                    }
+                }
+                Ok(Flow::Continue)
+            }
+            Stmt::For {
+                name,
+                start,
+                end,
+                step,
+                body,
+                span,
+            } => {
+                let start = integer(self.evaluate(start, variables, program, *span)?, *span)?;
+                let end = integer(self.evaluate(end, variables, program, *span)?, *span)?;
+                let step = integer(self.evaluate(step, variables, program, *span)?, *span)?;
+                if step == 0 {
+                    return Err(runtime_error(*span, "counted-loop step cannot be zero"));
+                }
+                let mut value = start;
+                while if step > 0 { value <= end } else { value >= end } {
+                    self.tick(*span)?;
+                    variables.insert(name.clone(), Value::Integer(value));
+                    match self.execute_block(body, algorithm, program, variables)? {
+                        Flow::Exit => break,
+                        Flow::Continue => {}
+                        flow => return Ok(flow),
+                    }
+                    let Some(next) = value.checked_add(step) else {
+                        return Err(runtime_error(*span, "counted-loop value overflowed"));
+                    };
+                    if !(i32::MIN..=i32::MAX).contains(&next) {
+                        return Err(runtime_error(
+                            *span,
+                            "counted-loop value is outside the Kumir integer range",
+                        ));
+                    }
+                    value = next;
+                }
+                Ok(Flow::Continue)
+            }
+            Stmt::Repeat { count, body, span } => {
+                let count = integer(self.evaluate(count, variables, program, *span)?, *span)?;
+                for _ in 0..count.max(0) {
+                    self.tick(*span)?;
+                    match self.execute_block(body, algorithm, program, variables)? {
+                        Flow::Exit => break,
+                        Flow::Continue => {}
+                        flow => return Ok(flow),
+                    }
+                }
+                Ok(Flow::Continue)
+            }
+            Stmt::RepeatUntil {
+                body,
+                condition,
+                span,
+            } => loop {
+                self.tick(*span)?;
+                match self.execute_block(body, algorithm, program, variables)? {
+                    Flow::Exit => break Ok(Flow::Continue),
+                    Flow::Continue => {}
+                    flow => return Ok(flow),
+                }
+                if truthy(self.evaluate(condition, variables, program, *span)?, *span)? {
+                    break Ok(Flow::Continue);
+                }
+            },
+            Stmt::Loop { body, span } => loop {
+                self.tick(*span)?;
+                match self.execute_block(body, algorithm, program, variables)? {
+                    Flow::Exit => break Ok(Flow::Continue),
+                    Flow::Continue => {}
+                    flow => return Ok(flow),
+                }
+            },
+            Stmt::Exit { .. } => Ok(Flow::Exit),
+            Stmt::Assert { condition, span } => {
+                if !truthy(self.evaluate(condition, variables, program, *span)?, *span)? {
+                    return Err(runtime_error(*span, "assertion failed"));
+                }
+                Ok(Flow::Continue)
+            }
+            Stmt::Stop { .. } => {
+                self.stopped = true;
+                Ok(Flow::Stop)
+            }
+            Stmt::Pause { span } => {
+                self.host
+                    .pause()
+                    .map_err(|message| runtime_error(*span, message))?;
+                Ok(Flow::Continue)
+            }
+            _ => unreachable!("non-control statement passed to execute_control"),
+        }
     }
 }
