@@ -131,3 +131,17 @@ fn result_mode_persists_across_a_later_type_group() {
 
     assert_eq!(execute_and_capture_output(source), "1:2:ok:2.5");
 }
+
+#[test]
+fn repeated_algorithm_calls_keep_result_parameter_values() {
+    let source = "алг\nнач\n  цел value, index\n  value := 0\n  нц для index от 1 до 200\n    increment(value)\n  кц\n  вывод value\nкон\nалг increment (аргрез цел value)\nнач\n  value := value + 1\nкон";
+
+    assert_eq!(execute_and_capture_output(source), "200");
+}
+
+#[test]
+fn counted_loop_preserves_accumulated_output() {
+    let source = "алг\nнач\n  цел i, total\n  total := 0\n  нц для i от 1 до 3\n    total := total + i\n  кц\n  вывод total\nкон";
+
+    assert_eq!(execute_and_capture_output(source), "6");
+}

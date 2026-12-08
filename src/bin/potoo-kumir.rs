@@ -2,10 +2,25 @@ use std::io::{self, Write};
 
 use potoo_kumir_interpreter::reference::{Host, Interpreter, Profile, parse};
 
-struct CliHost;
+struct CliHost {
+    output: io::BufWriter<io::Stdout>,
+}
+
+impl CliHost {
+    fn new() -> Self {
+        Self {
+            output: io::BufWriter::new(io::stdout()),
+        }
+    }
+
+    fn flush_output(&mut self) -> io::Result<()> {
+        self.output.flush()
+    }
+}
 
 impl Host for CliHost {
     fn input(&mut self) -> Result<String, String> {
+        self.output.flush().map_err(|error| error.to_string())?;
         let mut line = String::new();
         io::stdin()
             .read_line(&mut line)
@@ -14,8 +29,9 @@ impl Host for CliHost {
     }
 
     fn output(&mut self, text: &str) -> Result<(), String> {
-        print!("{text}");
-        io::stdout().flush().map_err(|error| error.to_string())
+        self.output
+            .write_all(text.as_bytes())
+            .map_err(|error| error.to_string())
     }
 }
 
@@ -56,8 +72,13 @@ fn run() -> Result<(), String> {
             .collect::<Vec<_>>()
             .join("\n")
     })?;
-    Interpreter::new(CliHost)
-        .run(&program)
-        .map_err(|error| error.to_string())?;
-    Ok(())
+    let mut interpreter = Interpreter::new(CliHost::new());
+    let execution = interpreter.run(&program);
+    let output = interpreter.into_host().flush_output();
+    match (execution, output) {
+        (Ok(_), Ok(())) => Ok(()),
+        (Err(error), Ok(())) => Err(error.to_string()),
+        (Ok(_), Err(error)) => Err(error.to_string()),
+        (Err(runtime), Err(output)) => Err(format!("{runtime}; failed to flush output: {output}")),
+    }
 }
