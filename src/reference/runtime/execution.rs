@@ -1,5 +1,7 @@
 use super::*;
 
+const MAX_RECURSION: usize = 1024;
+
 impl<H: Host> Interpreter<H> {
     pub(super) fn update_globals_from_frame(
         &mut self,
@@ -7,6 +9,9 @@ impl<H: Host> Interpreter<H> {
         program: &Program,
     ) {
         for name in program.global_declarations.keys() {
+            if self.shadowed_globals.contains(name) {
+                continue;
+            }
             if let Some(value) = variables.get(name) {
                 self.globals.insert(name.clone(), value.clone());
             }
@@ -19,6 +24,9 @@ impl<H: Host> Interpreter<H> {
         program: &Program,
     ) {
         for name in program.global_declarations.keys() {
+            if self.shadowed_globals.contains(name) {
+                continue;
+            }
             if let Some(value) = self.globals.get(name) {
                 variables.insert(name.clone(), value.clone());
             }
@@ -32,7 +40,25 @@ impl<H: Host> Interpreter<H> {
         program: &Program,
         call_span: Span,
     ) -> Result<AlgorithmInvocation, RuntimeError> {
-        if self.recursion >= 1024 {
+        if self.stack_cost + FRAME_STACK_COST > self.stack_budget {
+            return self.on_fresh_stack(|interpreter| {
+                interpreter.run_algorithm(name, arguments, program, call_span)
+            })?;
+        }
+        self.stack_cost += FRAME_STACK_COST;
+        let result = self.run_algorithm_inner(name, arguments, program, call_span);
+        self.stack_cost -= FRAME_STACK_COST;
+        result
+    }
+
+    fn run_algorithm_inner(
+        &mut self,
+        name: &str,
+        arguments: Vec<Value>,
+        program: &Program,
+        call_span: Span,
+    ) -> Result<AlgorithmInvocation, RuntimeError> {
+        if self.recursion >= MAX_RECURSION {
             return Err(runtime_error(
                 call_span,
                 "algorithm recursion limit exceeded",
@@ -54,6 +80,17 @@ impl<H: Host> Interpreter<H> {
         }
         let outermost = self.recursion == 0;
         self.recursion += 1;
+        let previous_shadowed = std::mem::take(&mut self.shadowed_globals);
+        self.shadowed_globals.extend(
+            algorithm
+                .declarations
+                .keys()
+                .filter(|name| {
+                    !algorithm.body_declarations.contains(*name)
+                        && program.global_declarations.contains_key(*name)
+                })
+                .cloned(),
+        );
         let result = (|| {
             let mut variables = self.globals.clone();
             for (parameter, value) in algorithm.parameters.iter().zip(arguments) {
@@ -69,7 +106,11 @@ impl<H: Host> Interpreter<H> {
                 if algorithm.body_declarations.contains(key) {
                     continue;
                 }
-                if variables.contains_key(key) {
+                if algorithm
+                    .parameters
+                    .iter()
+                    .any(|parameter| parameter.name == *key)
+                {
                     continue;
                 }
                 variables.insert(
@@ -80,6 +121,8 @@ impl<H: Host> Interpreter<H> {
                         undefined_value(&declaration.ty)
                     },
                 );
+            }
+            for (key, declaration) in &algorithm.initializers {
                 if let Some(initial) = &declaration.initial {
                     let value = self.evaluate(initial, &mut variables, program, call_span)?;
                     let value = assign_value(value, &declaration.ty, call_span)?;
@@ -100,7 +143,13 @@ impl<H: Host> Interpreter<H> {
                 self.last_variables = variables.clone();
             }
             let flow = executed?;
-            if !matches!(flow, Flow::Stop | Flow::Exit) {
+            if matches!(flow, Flow::Stop) {
+                return Ok(AlgorithmInvocation {
+                    value: Value::Void,
+                    outputs: Vec::new(),
+                });
+            }
+            if !matches!(flow, Flow::Stop) {
                 for condition in &algorithm.postconditions {
                     if !truthy(
                         self.evaluate(condition, &mut variables, program, call_span)?,
@@ -129,6 +178,7 @@ impl<H: Host> Interpreter<H> {
             Ok(AlgorithmInvocation { value, outputs })
         })();
         self.recursion -= 1;
+        self.shadowed_globals = previous_shadowed;
         result
     }
 
@@ -192,6 +242,9 @@ impl<H: Host> Interpreter<H> {
             );
         }
         let invocation = self.run_algorithm(name, values, program, span)?;
+        if self.stopped {
+            return Ok(Value::Void);
+        }
         self.copy_globals_to_frame(variables, program);
         for ((parameter, argument), output) in callee
             .parameters
@@ -207,7 +260,51 @@ impl<H: Host> Interpreter<H> {
         Ok(invocation.value)
     }
 
+    fn read_input_line(
+        &mut self,
+        file_handle: Option<&Value>,
+        span: Span,
+    ) -> Result<String, RuntimeError> {
+        let value = if let Some(handle) = file_handle {
+            self.host
+                .file_host()
+                .ok_or_else(|| runtime_error(span, "file input needs a configured file host"))?
+                .file_request(FileRequest::Read {
+                    handle: handle.clone(),
+                })
+                .map_err(|message| runtime_error(span, message))?
+        } else {
+            Value::String(
+                self.host
+                    .input()
+                    .map_err(|message| runtime_error(span, message))?,
+            )
+        };
+        let Value::String(line) = value else {
+            return Err(runtime_error(span, "file input must return text"));
+        };
+        Ok(line.trim_end_matches(['\r', '\n']).to_owned())
+    }
+
     pub(super) fn execute_block(
+        &mut self,
+        body: &[Stmt],
+        algorithm: &Algorithm,
+        program: &Program,
+        variables: &mut BTreeMap<String, Value>,
+    ) -> Result<Flow, RuntimeError> {
+        if self.stack_cost + FRAME_STACK_COST > self.stack_budget {
+            return self.on_fresh_stack(|interpreter| {
+                interpreter.execute_block(body, algorithm, program, variables)
+            })?;
+        }
+        self.stack_cost += FRAME_STACK_COST;
+        let result = self.execute_block_inner(body, algorithm, program, variables);
+        self.stack_cost -= FRAME_STACK_COST;
+        result
+    }
+
+    fn execute_block_inner(
         &mut self,
         body: &[Stmt],
         algorithm: &Algorithm,
@@ -272,32 +369,19 @@ impl<H: Host> Interpreter<H> {
                         input_groups.push(current_group);
                     }
                     for group in input_groups {
-                        let raw_value = if let Some(handle) = &file_handle {
-                            self.host
-                                .file_host()
-                                .ok_or_else(|| {
-                                    runtime_error(*span, "file input needs a configured file host")
-                                })?
-                                .file_request(FileRequest::Read {
-                                    handle: handle.clone(),
-                                })
-                                .map_err(|message| runtime_error(*span, message))?
-                        } else {
-                            Value::String(
-                                self.host
-                                    .input()
-                                    .map_err(|message| runtime_error(*span, message))?,
-                            )
-                        };
-                        let values = split_input_values(&raw_value.to_string())
-                            .map_err(|message| runtime_error(*span, message))?;
-                        if values.len() < group.len() {
-                            return Err(runtime_error(*span, "input line has too few values"));
-                        }
-                        for (target, raw) in group.into_iter().zip(values) {
+                        let mut line = self.read_input_line(file_handle.as_ref(), *span)?;
+                        let mut remaining = line.as_str();
+                        for (index, target) in group.into_iter().enumerate() {
+                            if index > 0 && remaining.is_empty() {
+                                line = self.read_input_line(file_handle.as_ref(), *span)?;
+                                remaining = line.as_str();
+                            }
                             let ty =
                                 self.target_type(&target, algorithm, variables, program, *span)?;
-                            let value = parse_input(&raw, &ty, *span)?;
+                            let raw = take_input_value(&mut remaining, &ty).ok_or_else(|| {
+                                runtime_error(*span, "input line has too few values")
+                            })?;
+                            let value = parse_input(raw, &ty, *span)?;
                             self.assign_target(
                                 &target, value, algorithm, variables, program, *span,
                             )?;
@@ -389,6 +473,9 @@ impl<H: Host> Interpreter<H> {
         variables: &mut BTreeMap<String, Value>,
     ) -> Result<(), RuntimeError> {
         for (name, declaration) in declarations {
+            if program.global_declarations.contains_key(name) {
+                self.shadowed_globals.insert(name.clone());
+            }
             variables.insert(name.clone(), undefined_value(&declaration.ty));
             if let Some(initial) = &declaration.initial {
                 let value = self.evaluate(initial, variables, program, span)?;
@@ -408,6 +495,9 @@ impl<H: Host> Interpreter<H> {
         variables: &mut BTreeMap<String, Value>,
     ) -> Result<(), RuntimeError> {
         let result = self.evaluate(value, variables, program, span)?;
+        if self.stopped {
+            return Ok(());
+        }
         if let Expr::Variable(name, _) = target {
             if normalize(name) == algorithm.name {
                 if let Some(ty) = &algorithm.result {
@@ -447,6 +537,9 @@ impl<H: Host> Interpreter<H> {
                         OutputPart::Newline => Ok(None),
                     })
                     .collect::<Result<Vec<_>, _>>()?;
+                if self.stopped {
+                    return Ok(());
+                }
                 let explicit_file = rendered.first().and_then(|value| match value {
                     Some(Value::File(handle)) => Some(Value::File(handle.clone())),
                     _ => None,
@@ -470,11 +563,39 @@ impl<H: Host> Interpreter<H> {
                 }
                 Ok(())
             }
-            Stmt::Newline { span } => self
-                .host
-                .output("\n")
-                .map_err(|message| runtime_error(*span, message)),
+            Stmt::Newline { span } => {
+                if let Some(handle) = self.routed_output.clone() {
+                    self.host
+                        .file_host()
+                        .ok_or_else(|| {
+                            runtime_error(*span, "file output needs a configured file host")
+                        })?
+                        .file_request(FileRequest::Write {
+                            handle,
+                            text: "\n".to_owned(),
+                        })
+                        .map_err(|message| runtime_error(*span, message))?;
+                    Ok(())
+                } else {
+                    self.host
+                        .output("\n")
+                        .map_err(|message| runtime_error(*span, message))
+                }
+            }
             _ => unreachable!("non-output statement passed to execute_output"),
+        }
+    }
+
+    fn loop_until(
+        &mut self,
+        condition: Option<&Expr>,
+        variables: &mut BTreeMap<String, Value>,
+        program: &Program,
+        span: Span,
+    ) -> Result<bool, RuntimeError> {
+        match condition {
+            Some(condition) => truthy(self.evaluate(condition, variables, program, span)?, span),
+            None => Ok(false),
         }
     }
 
@@ -534,6 +655,7 @@ impl<H: Host> Interpreter<H> {
             Stmt::While {
                 condition,
                 body,
+                until,
                 span,
             } => {
                 loop {
@@ -546,6 +668,9 @@ impl<H: Host> Interpreter<H> {
                         Flow::Continue => {}
                         flow => return Ok(flow),
                     }
+                    if self.loop_until(until.as_ref(), variables, program, *span)? {
+                        break;
+                    }
                 }
                 Ok(Flow::Continue)
             }
@@ -555,6 +680,7 @@ impl<H: Host> Interpreter<H> {
                 end,
                 step,
                 body,
+                until,
                 span,
             } => {
                 let start = integer(self.evaluate(start, variables, program, *span)?, *span)?;
@@ -572,20 +698,25 @@ impl<H: Host> Interpreter<H> {
                         Flow::Continue => {}
                         flow => return Ok(flow),
                     }
+                    if self.loop_until(until.as_ref(), variables, program, *span)? {
+                        break;
+                    }
                     let Some(next) = value.checked_add(step) else {
-                        return Err(runtime_error(*span, "counted-loop value overflowed"));
+                        break;
                     };
                     if !(i32::MIN..=i32::MAX).contains(&next) {
-                        return Err(runtime_error(
-                            *span,
-                            "counted-loop value is outside the Kumir integer range",
-                        ));
+                        break;
                     }
                     value = next;
                 }
                 Ok(Flow::Continue)
             }
-            Stmt::Repeat { count, body, span } => {
+            Stmt::Repeat {
+                count,
+                body,
+                until,
+                span,
+            } => {
                 let count = integer(self.evaluate(count, variables, program, *span)?, *span)?;
                 for _ in 0..count.max(0) {
                     self.tick(*span)?;
@@ -593,6 +724,9 @@ impl<H: Host> Interpreter<H> {
                         Flow::Exit => break,
                         Flow::Continue => {}
                         flow => return Ok(flow),
+                    }
+                    if self.loop_until(until.as_ref(), variables, program, *span)? {
+                        break;
                     }
                 }
                 Ok(Flow::Continue)

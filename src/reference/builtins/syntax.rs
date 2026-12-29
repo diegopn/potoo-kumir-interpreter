@@ -34,19 +34,35 @@ pub(in crate::reference) fn is_repeat_close(source: &str) -> bool {
     starts_keyword(source, "кц при") || starts_keyword(source, "кц_при")
 }
 pub(in crate::reference) fn repeat_close_condition(source: &str) -> Option<&str> {
-    let source = source.trim();
-    if starts_keyword(source, "кц при") {
-        source.split_once(char::is_whitespace).map(|(_, tail)| {
-            tail.trim_start()
-                .strip_prefix("при")
-                .unwrap_or(tail.trim_start())
-                .trim_start()
-        })
-    } else if starts_keyword(source, "кц_при") {
-        source["кц_при".len()..].trim_start().into()
-    } else {
-        None
+    strip_keyword_prefix(source, "кц при").or_else(|| strip_keyword_prefix(source, "кц_при"))
+}
+
+pub(in crate::reference) fn strip_keyword_prefix<'a>(
+    source: &'a str,
+    keyword: &str,
+) -> Option<&'a str> {
+    let mut rest = source.trim_start();
+    let words = keyword.split_whitespace().collect::<Vec<_>>();
+    if words.is_empty() {
+        return None;
     }
+    for (index, word) in words.iter().enumerate() {
+        let end = rest
+            .char_indices()
+            .find(|(_, ch)| ch.is_whitespace() || *ch == '(')
+            .map_or(rest.len(), |(at, _)| at);
+        if normalize(&rest[..end]) != normalize(word) {
+            return None;
+        }
+        rest = &rest[end..];
+        if index + 1 < words.len() {
+            if !rest.starts_with(char::is_whitespace) {
+                return None;
+            }
+            rest = rest.trim_start();
+        }
+    }
+    Some(rest.trim_start())
 }
 pub(in crate::reference) fn starts_keyword(source: &str, keyword: &str) -> bool {
     let mut text = normalized_chars(source).peekable();
@@ -96,7 +112,7 @@ pub(in crate::reference) fn split_keyword<'a>(
         .split_whitespace()
         .map(str::to_owned)
         .collect::<Vec<_>>();
-    if wanted.is_empty() {
+    if wanted.is_empty() || wanted.len() > words.len() {
         return None;
     }
     for start in 0..=words.len().saturating_sub(wanted.len()) {
@@ -115,12 +131,17 @@ pub(in crate::reference) fn split_keyword<'a>(
 pub(in crate::reference) fn split_top_level(source: &str, delimiter: char) -> Vec<&str> {
     let mut out = Vec::new();
     let mut quote = None;
+    let mut escaped = false;
     let mut depth = 0usize;
-    let mut start = 0usize;
-    for (i, ch) in source.char_indices() {
-        if let Some(q) = quote {
-            if ch == q {
-                quote = None
+    let mut start = 0;
+    for (index, ch) in source.char_indices() {
+        if let Some(delimiter) = quote {
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == delimiter {
+                quote = None;
             }
             continue;
         }
@@ -129,8 +150,8 @@ pub(in crate::reference) fn split_top_level(source: &str, delimiter: char) -> Ve
             '(' | '[' => depth += 1,
             ')' | ']' => depth = depth.saturating_sub(1),
             _ if ch == delimiter && depth == 0 => {
-                out.push(&source[start..i]);
-                start = i + ch.len_utf8()
+                out.push(&source[start..index]);
+                start = index + ch.len_utf8();
             }
             _ => {}
         }
@@ -143,27 +164,11 @@ pub(in crate::reference) fn split_top_level_once(
     source: &str,
     delimiter: char,
 ) -> Option<(&str, &str)> {
-    let mut quote = None;
-    let mut depth = 0usize;
-    for (index, ch) in source.char_indices() {
-        if let Some(quoted) = quote {
-            if ch == quoted {
-                quote = None;
-            }
-            continue;
-        }
-        match ch {
-            '\'' | '"' => quote = Some(ch),
-            '(' | '[' => depth += 1,
-            ')' | ']' => depth = depth.saturating_sub(1),
-            _ if ch == delimiter && depth == 0 => {
-                return Some((&source[..index], &source[index + ch.len_utf8()..]));
-            }
-            _ => {}
-        }
-    }
-    None
+    let parts = split_top_level(source, delimiter);
+    let first = *parts.first()?;
+    (parts.len() > 1).then(|| (first, &source[first.len() + delimiter.len_utf8()..]))
 }
+
 pub(in crate::reference) fn split_names(source: &str) -> Vec<&str> {
     source
         .split(',')

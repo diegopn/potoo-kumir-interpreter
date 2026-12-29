@@ -6,6 +6,7 @@ pub(in crate::reference::syntax) fn parse_expression(
     modules: &[Module],
 ) -> Result<Expr, Diagnostic> {
     let trimmed = source.trim();
+    let span = span.for_slice(source, trimmed);
     if let Some((name, args)) = parse_named_call(trimmed, span, modules)? {
         return Ok(Expr::Call(name, args));
     }

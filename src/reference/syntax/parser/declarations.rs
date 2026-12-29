@@ -16,7 +16,7 @@ pub(super) fn parse_algorithm_header(
         let close = signature
             .rfind(')')
             .ok_or_else(|| error(span, "expected `)` in algorithm header"))?;
-        if close < open {
+        if close < open || !signature[close + 1..].trim().is_empty() {
             return Err(error(span, "malformed algorithm parameter list"));
         }
         (&signature[..open], Some(&signature[open + 1..close]))
@@ -34,7 +34,10 @@ pub(super) fn parse_algorithm_header(
         for item in split_top_level(parameter_text, ',') {
             let item = item.trim();
             if item.is_empty() {
-                continue;
+                if parameter_text.trim().is_empty() {
+                    break;
+                }
+                return Err(error(span, "empty parameter group"));
             }
             let (mode, typed) = if starts_keyword(item, "аргрез") {
                 (
@@ -44,7 +47,7 @@ pub(super) fn parse_algorithm_header(
             } else if starts_keyword(item, "арг рез") {
                 (
                     Some(ParameterMode::ArgumentResult),
-                    item["арг рез".len()..].trim(),
+                    strip_keyword_prefix(item, "арг рез").unwrap_or_default(),
                 )
             } else if starts_keyword(item, "арг") {
                 (Some(ParameterMode::Argument), item["арг".len()..].trim())
@@ -81,8 +84,15 @@ pub(super) fn parse_algorithm_header(
                 if !valid_name(name) {
                     return Err(error(span, format!("invalid parameter name `{name}`")));
                 }
+                let name = normalize(name);
+                if parameters
+                    .iter()
+                    .any(|parameter: &Parameter| parameter.name == name)
+                {
+                    return Err(error(span, format!("duplicate parameter `{name}`")));
+                }
                 parameters.push(Parameter {
-                    name: normalize(name),
+                    name,
                     ty: ty.clone(),
                     mode: current_mode,
                 });
@@ -112,16 +122,23 @@ pub(super) fn parse_declaration(
     } else {
         names
     };
+    if names.trim().is_empty() {
+        return Err(error(span, "declaration needs at least one name"));
+    }
     let mut result = Vec::new();
     for item in split_top_level(names, ',') {
         let item = item.trim();
         if item.is_empty() {
-            continue;
+            return Err(error(span, "empty name in declaration"));
         }
         let (name_with_shape, initial) = match split_declaration_initializer(item) {
             Some((name, value)) => (
                 name.trim(),
-                Some(parse_expression(value.trim(), span, modules)?),
+                Some(parse_expression(
+                    value,
+                    span.for_slice(line, value),
+                    modules,
+                )?),
             ),
             None => (item, None),
         };

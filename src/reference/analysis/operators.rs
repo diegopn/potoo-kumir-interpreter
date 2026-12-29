@@ -15,10 +15,13 @@ pub(in crate::reference) fn infer_binary_type(
         operator,
         Equal | NotEqual | Less | LessEqual | Greater | GreaterEqual
     ) {
-        let compatible = (is_numeric_type(left)
-            && is_numeric_type(right)
-            && *left != Type::Complex
-            && *right != Type::Complex)
+        let compatible = (matches!(operator, Equal | NotEqual)
+            && *left == Type::File
+            && *right == Type::File)
+            || (is_numeric_type(left)
+                && is_numeric_type(right)
+                && *left != Type::Complex
+                && *right != Type::Complex)
             || left == right
                 && matches!(
                     left,
@@ -37,9 +40,13 @@ pub(in crate::reference) fn infer_binary_type(
     match operator {
         And | Or if *left == Type::Boolean && *right == Type::Boolean => Ok(Type::Boolean),
         And | Or => Err(error(span, "logical operators require logical values")),
+        IntegerDivide | Modulo if *left == Type::Integer && *right == Type::Integer => {
+            Ok(Type::Integer)
+        }
+        IntegerDivide | Modulo => Err(error(span, "integer division requires integers")),
         Add if *left == Type::String && *right == Type::String => Ok(Type::String),
         Add if *left == Type::Character && *right == Type::Character => Ok(Type::String),
-        Add | Subtract | Multiply | Divide | IntegerDivide | Modulo | Power
+        Add | Subtract | Multiply | Divide | Power
             if is_numeric_type(left) && is_numeric_type(right) =>
         {
             if *left == Type::Complex || *right == Type::Complex {
@@ -58,9 +65,6 @@ pub(in crate::reference) fn infer_binary_type(
                     {
                         Type::Integer
                     }
-                    IntegerDivide => Type::Integer,
-                    Modulo if *left == Type::Integer && *right == Type::Integer => Type::Integer,
-                    Modulo => Type::Real,
                     _ => Type::Real,
                 })
             }
@@ -72,9 +76,15 @@ pub(in crate::reference) fn infer_binary_type(
 pub(in crate::reference) fn validate_expr(
     expr: &Expr,
     declarations: &BTreeMap<String, Declaration>,
+    algorithms: &BTreeMap<String, Algorithm>,
 ) -> Result<(), Diagnostic> {
     match expr {
         Expr::Variable(name, span) if !declarations.contains_key(name) => {
+            if algorithms.get(&normalize(name)).is_some_and(|algorithm| {
+                algorithm.parameters.is_empty() && algorithm.result.is_some()
+            }) {
+                return Ok(());
+            }
             if negated_logical_name(name)
                 .and_then(|base| declarations.get(&base))
                 .is_some_and(|declaration| declaration.ty == Type::Boolean)
@@ -85,16 +95,16 @@ pub(in crate::reference) fn validate_expr(
             }
         }
         Expr::Index(target, indices) => {
-            validate_expr(target, declarations)?;
+            validate_expr(target, declarations, algorithms)?;
             for index in indices {
-                validate_expr(index, declarations)?;
+                validate_expr(index, declarations, algorithms)?;
             }
             Ok(())
         }
         Expr::Slice(target, start, end) => {
-            validate_expr(target, declarations)?;
-            validate_expr(start, declarations)?;
-            validate_expr(end, declarations)
+            validate_expr(target, declarations, algorithms)?;
+            validate_expr(start, declarations, algorithms)?;
+            validate_expr(end, declarations, algorithms)
         }
         Expr::Call(name, _) if is_string_output_procedure(name) => Err(error(
             expr_span(expr),
@@ -110,20 +120,20 @@ pub(in crate::reference) fn validate_expr(
                 }
             }
             for argument in arguments {
-                validate_expr(argument, declarations)?;
+                validate_expr(argument, declarations, algorithms)?;
             }
             Ok(())
         }
         Expr::Call(_, arguments) => {
             for arg in arguments {
-                validate_expr(arg, declarations)?;
+                validate_expr(arg, declarations, algorithms)?;
             }
             Ok(())
         }
-        Expr::Unary(_, value) => validate_expr(value, declarations),
+        Expr::Unary(_, value) => validate_expr(value, declarations, algorithms),
         Expr::Binary(left, _, right) => {
-            validate_expr(left, declarations)?;
-            validate_expr(right, declarations)
+            validate_expr(left, declarations, algorithms)?;
+            validate_expr(right, declarations, algorithms)
         }
         _ => Ok(()),
     }
@@ -132,6 +142,7 @@ pub(in crate::reference) fn validate_expr(
 pub(in crate::reference) fn validate_lvalue(
     target: &Expr,
     declarations: &BTreeMap<String, Declaration>,
+    algorithms: &BTreeMap<String, Algorithm>,
 ) -> Result<(), Diagnostic> {
     match target {
         Expr::Variable(name, _) if declarations.contains_key(name) => Ok(()),
@@ -149,7 +160,7 @@ pub(in crate::reference) fn validate_lvalue(
                 return Err(error(*span, format!("`{name}` is not a table variable")));
             }
             for index in indices {
-                validate_expr(index, declarations)?;
+                validate_expr(index, declarations, algorithms)?;
             }
             Ok(())
         }

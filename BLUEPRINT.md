@@ -4,7 +4,7 @@
 
 Provides a reference interpreter and a separate subset interpreter. The reference path supports profiles, modules, validation, built-ins and execution. This document describes the current local implementation and the boundaries future changes should preserve. The interpreter remains an independent Rust crate; IDE adapters and cross-interpreter orchestration belong outside this repository.
 
-- Package: `potoo-kumir-interpreter` `0.3.0`
+- Package: `potoo-kumir-interpreter` `0.4.0`
 - License: `GPL-3.0-or-later`
 - Repository: https://github.com/diegopn/potoo-kumir-interpreter
 - Executable target(s):

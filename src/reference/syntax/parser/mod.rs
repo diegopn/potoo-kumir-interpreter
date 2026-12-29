@@ -36,15 +36,20 @@ impl Parser {
     fn new(source: &str, profile: Profile) -> Self {
         let mut layout_lines = Vec::new();
         for (index, line) in source.lines().enumerate() {
-            let line = line.trim_end_matches(' ');
+            let span = Span {
+                line: index + 1,
+                column: 1,
+            };
             for part in split_source_line(line) {
-                for text in split_implicit_layout(&part) {
+                for text in split_implicit_layout(part) {
                     if text.is_empty() || text.starts_with('#') {
                         continue;
                     }
                     layout_lines.push(SourceLine {
                         number: index + 1,
-                        text,
+                        column: span.for_slice(line, text).column,
+                        text: text.to_owned(),
+                        condition_span: None,
                     });
                 }
             }
@@ -52,54 +57,34 @@ impl Parser {
         let layout_lines = join_implicit_pri_lines(layout_lines);
         let mut lines = Vec::new();
         for line in layout_lines {
-            let text = line.text;
-            let number = line.number;
-            if starts_keyword(&text, "иначе") && !is_keyword(&text, "иначе") {
-                lines.push(SourceLine {
-                    number,
-                    text: "иначе".to_owned(),
-                });
-                lines.push(SourceLine {
-                    number,
-                    text: text["иначе".len()..].trim().to_owned(),
-                });
-            } else if starts_keyword(&text, "то") && !is_keyword(&text, "то") {
-                lines.push(SourceLine {
-                    number,
-                    text: text["то".len()..].trim().to_owned(),
-                });
-            } else if starts_keyword(&text, "если") {
-                if let Some((header, inline)) = split_keyword(&text, "то") {
-                    lines.push(SourceLine {
-                        number,
-                        text: format!("{} то", header.trim()),
-                    });
+            let text = line.text.as_str();
+            if starts_keyword(text, "иначе") && !is_keyword(text, "иначе") {
+                lines.push(line.fragment(&text[.."иначе".len()]));
+                lines.push(line.fragment(text["иначе".len()..].trim()));
+            } else if starts_keyword(text, "то") && !is_keyword(text, "то") {
+                lines.push(line.fragment(text["то".len()..].trim()));
+            } else if starts_keyword(text, "если") {
+                if let Some((header, inline)) = split_keyword(text, "то") {
+                    let mut header = line.fragment(header.trim());
+                    header.text.push_str(" то");
+                    lines.push(header);
                     if !inline.trim().is_empty() {
-                        lines.push(SourceLine {
-                            number,
-                            text: inline.trim().to_owned(),
-                        });
+                        lines.push(line.fragment(inline.trim()));
                     }
                 } else {
-                    lines.push(SourceLine { number, text });
+                    lines.push(line);
                 }
-            } else if starts_keyword(&text, "при") {
-                if let Some((header, inline)) = split_top_level_once(&text, ':') {
-                    lines.push(SourceLine {
-                        number,
-                        text: header.trim().to_owned(),
-                    });
+            } else if starts_keyword(text, "при") {
+                if let Some((header, inline)) = split_top_level_once(text, ':') {
+                    lines.push(line.fragment(header.trim()));
                     if !inline.trim().is_empty() {
-                        lines.push(SourceLine {
-                            number,
-                            text: inline.trim().to_owned(),
-                        });
+                        lines.push(line.fragment(inline.trim()));
                     }
                 } else {
-                    lines.push(SourceLine { number, text });
+                    lines.push(line);
                 }
             } else {
-                lines.push(SourceLine { number, text });
+                lines.push(line);
             }
         }
         Self {
@@ -199,7 +184,7 @@ impl Parser {
                 }
             }
             if let Some(initial) = &declaration.initial {
-                validate_expr(initial, &global_declarations)?;
+                validate_expr(initial, &global_declarations, &algorithms)?;
                 validate_assignment_type(
                     &declaration.ty,
                     initial,
@@ -212,16 +197,6 @@ impl Parser {
             }
         }
         for algorithm in algorithms.values() {
-            if let Some(name) = algorithm
-                .declarations
-                .keys()
-                .find(|name| global_declarations.contains_key(*name))
-            {
-                return Err(error(
-                    algorithm.span,
-                    format!("local declaration `{name}` conflicts with a global declaration"),
-                ));
-            }
             for declaration in algorithm.declarations.values() {
                 if let Some(module) = required_type_module(&declaration.ty) {
                     if !self.modules.contains(&module) {
@@ -238,7 +213,7 @@ impl Parser {
                 if let Some(initial) = &declaration.initial {
                     let mut scope = global_declarations.clone();
                     scope.extend(algorithm.declarations.clone());
-                    validate_expr(initial, &scope)?;
+                    validate_expr(initial, &scope, &algorithms)?;
                     validate_assignment_type(
                         &declaration.ty,
                         initial,
@@ -263,7 +238,7 @@ impl Parser {
                 .iter()
                 .chain(algorithm.postconditions.iter())
             {
-                validate_expr(condition, &scope)?;
+                validate_expr(condition, &scope, &algorithms)?;
                 validate_expression_expected(
                     condition,
                     &Type::Boolean,
@@ -326,28 +301,40 @@ impl Parser {
         }
         let mut preconditions = Vec::new();
         let mut postconditions = Vec::new();
+        let mut initializers = Vec::new();
         while let Some(line) = self.current() {
             if is_keyword(&line.text, "нач") {
                 self.at += 1;
                 break;
             }
             if starts_keyword(&line.text, "дано") {
-                let condition =
-                    parse_expression(line.text["дано".len()..].trim(), self.span(), &self.modules)?;
+                let condition = parse_expression(
+                    &line.text["дано".len()..],
+                    self.span()
+                        .for_slice(&line.text, &line.text["дано".len()..]),
+                    &self.modules,
+                )?;
                 preconditions.push(condition);
                 self.at += 1;
                 continue;
             }
             if starts_keyword(&line.text, "надо") {
-                let condition =
-                    parse_expression(line.text["надо".len()..].trim(), self.span(), &self.modules)?;
+                let condition = parse_expression(
+                    &line.text["надо".len()..],
+                    self.span()
+                        .for_slice(&line.text, &line.text["надо".len()..]),
+                    &self.modules,
+                )?;
                 postconditions.push(condition);
                 self.at += 1;
                 continue;
             }
-            if let Some(decls) = parse_declaration(&line.text, span, &self.modules)? {
+            if let Some(decls) = parse_declaration(&line.text, self.span(), &self.modules)? {
                 for (name, declaration) in decls {
                     let key = normalize(&name);
+                    if declaration.initial.is_some() {
+                        initializers.push((key.clone(), declaration.clone()));
+                    }
                     if declarations.insert(key.clone(), declaration).is_some() {
                         return Err(self.error_here(&format!("duplicate declaration `{key}`")));
                     }
@@ -383,6 +370,7 @@ impl Parser {
             preconditions,
             postconditions,
             declarations,
+            initializers,
             body_declarations,
             body,
             span,
@@ -423,6 +411,27 @@ impl Parser {
         }
     }
 
+    fn loop_body_and_until(&mut self) -> Result<(Vec<Stmt>, Option<Expr>), Diagnostic> {
+        let body = self.block_until_repeat_close()?;
+        let condition = if self
+            .current()
+            .is_some_and(|line| is_repeat_close(&line.text))
+        {
+            let line = self.current().unwrap();
+            let condition = repeat_close_condition(&line.text).unwrap_or_default();
+            let span = line
+                .condition_span
+                .unwrap_or_else(|| line.span().for_slice(&line.text, condition));
+            let condition = parse_expression(condition, span, &self.modules)?;
+            self.at += 1;
+            Some(condition)
+        } else {
+            self.consume("кц")?;
+            None
+        };
+        Ok((body, condition))
+    }
+
     fn statement(&mut self) -> Result<Stmt, Diagnostic> {
         let span = self.span();
         let Some(line) = self.lines.get(self.at) else {
@@ -435,15 +444,15 @@ impl Parser {
         }
         if starts_keyword(text, "если") {
             let header = text["если".len()..].trim();
-            let condition_text = strip_suffix_keyword(header, "то").unwrap_or(header);
-            let condition = parse_expression(condition_text, span, &self.modules)?;
+            let inline_then = strip_suffix_keyword(header, "то");
+            let condition = parse_expression(
+                inline_then.unwrap_or(header),
+                span.for_slice(text, inline_then.unwrap_or(header)),
+                &self.modules,
+            )?;
             self.at += 1;
-            if strip_suffix_keyword(header, "то").is_none()
-                && self
-                    .current()
-                    .is_some_and(|line| is_keyword(&line.text, "то"))
-            {
-                self.at += 1;
+            if inline_then.is_none() {
+                self.consume("то")?;
             }
             let yes = self.block_until(&["иначе", "все"])?;
             let no = if self
@@ -476,13 +485,15 @@ impl Parser {
                 .current()
                 .is_some_and(|line| starts_keyword(&line.text, "при"))
             {
-                let label = self.current().unwrap().text["при".len()..]
-                    .trim()
-                    .to_owned();
-                if split_top_level(&label, ',').len() != 1 {
+                let line = self.current().unwrap();
+                let label = line.text["при".len()..].trim();
+                if split_top_level(label, ',').len() != 1 {
                     return Err(self.error_here("each `при` branch takes one condition"));
                 }
-                let labels = vec![parse_expression(&label, span, &self.modules)?];
+                let label_span = line
+                    .condition_span
+                    .unwrap_or_else(|| line.span().for_slice(&line.text, label));
+                let labels = vec![parse_expression(label, label_span, &self.modules)?];
                 self.at += 1;
                 branches.push((labels, self.block_until(&["при", "иначе", "все"])?));
             }
@@ -502,18 +513,20 @@ impl Parser {
             });
         }
         if starts_keyword(text, "нц пока") {
-            let condition = parse_expression(text["нц пока".len()..].trim(), span, &self.modules)?;
+            let condition = strip_keyword_prefix(text, "нц пока").unwrap_or_default();
+            let condition =
+                parse_expression(condition, span.for_slice(text, condition), &self.modules)?;
             self.at += 1;
-            let body = self.block_until(&["кц"])?;
-            self.consume("кц")?;
+            let (body, until) = self.loop_body_and_until()?;
             return Ok(Stmt::While {
                 condition,
                 body,
+                until,
                 span,
             });
         }
         if starts_keyword(text, "нц для") {
-            let rest = text["нц для".len()..].trim();
+            let rest = strip_keyword_prefix(text, "нц для").unwrap_or_default();
             let (name, rest) = split_keyword(rest, "от")
                 .ok_or_else(|| self.error_here("expected `от` in counted loop"))?;
             let (start, rest) = split_keyword(rest, "до")
@@ -521,21 +534,21 @@ impl Parser {
             let (end, step) =
                 split_keyword(rest, "шаг").map_or((rest, None), |(end, step)| (end, Some(step)));
             let name = normalize(name.trim());
-            let start = parse_expression(start.trim(), span, &self.modules)?;
-            let end = parse_expression(end.trim(), span, &self.modules)?;
+            let start = parse_expression(start, span.for_slice(text, start), &self.modules)?;
+            let end = parse_expression(end, span.for_slice(text, end), &self.modules)?;
             let step = match step {
-                Some(step) => parse_expression(step.trim(), span, &self.modules)?,
+                Some(step) => parse_expression(step, span.for_slice(text, step), &self.modules)?,
                 None => Expr::Literal(Value::Integer(1)),
             };
             self.at += 1;
-            let body = self.block_until(&["кц"])?;
-            self.consume("кц")?;
+            let (body, until) = self.loop_body_and_until()?;
             return Ok(Stmt::For {
                 name,
                 start,
                 end,
                 step,
                 body,
+                until,
                 span,
             });
         }
@@ -548,12 +561,12 @@ impl Parser {
                     .current()
                     .is_some_and(|line| is_repeat_close(&line.text))
                 {
-                    let close = self.current().unwrap().text.clone();
-                    let condition = parse_expression(
-                        repeat_close_condition(&close).unwrap_or_default(),
-                        self.span(),
-                        &self.modules,
-                    )?;
+                    let line = self.current().unwrap();
+                    let condition = repeat_close_condition(&line.text).unwrap_or_default();
+                    let condition_span = line
+                        .condition_span
+                        .unwrap_or_else(|| line.span().for_slice(&line.text, condition));
+                    let condition = parse_expression(condition, condition_span, &self.modules)?;
                     self.at += 1;
                     return Ok(Stmt::RepeatUntil {
                         body,
@@ -564,14 +577,15 @@ impl Parser {
                 self.consume("кц")?;
                 return Ok(Stmt::Loop { body, span });
             }
-            let count = parse_expression(
-                strip_suffix_keyword(suffix, "раз").unwrap_or(suffix),
+            let count = strip_suffix_keyword(suffix, "раз").unwrap_or(suffix);
+            let count = parse_expression(count, span.for_slice(text, count), &self.modules)?;
+            let (body, until) = self.loop_body_and_until()?;
+            return Ok(Stmt::Repeat {
+                count,
+                body,
+                until,
                 span,
-                &self.modules,
-            )?;
-            let body = self.block_until(&["кц"])?;
-            self.consume("кц")?;
-            return Ok(Stmt::Repeat { count, body, span });
+            });
         }
         if is_repeat_close(text) {
             return Err(self.error_here("`кц при` must close a `нц` repeat-until loop"));
@@ -594,8 +608,9 @@ impl Parser {
         }
         for keyword in ["утв", "дано", "надо"] {
             if starts_keyword(text, keyword) {
+                let condition = &text[keyword.len()..];
                 let condition =
-                    parse_expression(text[keyword.len()..].trim(), span, &self.modules)?;
+                    parse_expression(condition, span.for_slice(text, condition), &self.modules)?;
                 self.at += 1;
                 return Ok(Stmt::Assert { condition, span });
             }
@@ -608,7 +623,8 @@ impl Parser {
                     if is_keyword(part.trim(), "нс") {
                         Ok(InputPart::Newline)
                     } else {
-                        parse_expression(part.trim(), span, &self.modules).map(InputPart::Target)
+                        parse_expression(part, span.for_slice(text, part), &self.modules)
+                            .map(InputPart::Target)
                     }
                 })
                 .collect::<Result<Vec<_>, _>>()?;
@@ -626,7 +642,7 @@ impl Parser {
                         if is_keyword(part.trim(), "нс") {
                             Ok(OutputPart::Newline)
                         } else {
-                            parse_expression(part.trim(), span, &self.modules)
+                            parse_expression(part, span.for_slice(text, part), &self.modules)
                                 .map(OutputPart::Value)
                         }
                     })
@@ -636,8 +652,8 @@ impl Parser {
             return Ok(Stmt::Output { values, span });
         }
         if let Some((left, right)) = split_assignment(text) {
-            let target = parse_expression(left.trim(), span, &self.modules)?;
-            let value = parse_expression(right.trim(), span, &self.modules)?;
+            let target = parse_expression(left, span.for_slice(text, left), &self.modules)?;
+            let value = parse_expression(right, span.for_slice(text, right), &self.modules)?;
             self.at += 1;
             return Ok(Stmt::Assign {
                 target,
@@ -694,7 +710,7 @@ impl Parser {
                 .map_or(self.lines.last().map_or(1, |l| l.number + 1), |line| {
                     line.number
                 }),
-            column: 1,
+            column: self.current().map_or(1, |line| line.column),
         }
     }
     fn error_here(&self, message: &str) -> Diagnostic {

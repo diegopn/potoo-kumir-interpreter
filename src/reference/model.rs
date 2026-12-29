@@ -6,6 +6,20 @@ pub struct Span {
     pub column: usize,
 }
 
+impl Span {
+    pub(super) fn for_slice(self, source: &str, slice: &str) -> Self {
+        // Repeated text must use the slice's offset, not a search for its contents.
+        let offset = (slice.as_ptr() as usize)
+            .checked_sub(source.as_ptr() as usize)
+            .expect("slice must belong to source");
+        let prefix = source.get(..offset).expect("slice must belong to source");
+        Self {
+            column: self.column.max(1) + prefix.chars().count(),
+            ..self
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Diagnostic {
     pub span: Span,
@@ -215,6 +229,7 @@ pub(super) struct Algorithm {
     pub(super) preconditions: Vec<Expr>,
     pub(super) postconditions: Vec<Expr>,
     pub(super) declarations: BTreeMap<String, Declaration>,
+    pub(super) initializers: Vec<(String, Declaration)>,
     pub(super) body_declarations: BTreeSet<String>,
     pub(super) body: Vec<Stmt>,
     pub(super) span: Span,
@@ -333,6 +348,7 @@ pub trait ModuleHost {
 }
 
 pub trait Host {
+    /// Reads one line of input, optionally including its line ending.
     fn input(&mut self) -> Result<String, String>;
     fn output(&mut self, text: &str) -> Result<(), String>;
 
@@ -369,7 +385,45 @@ pub trait Host {
 #[derive(Clone, Debug)]
 pub(super) struct SourceLine {
     pub(super) number: usize,
+    pub(super) column: usize,
     pub(super) text: String,
+    pub(super) condition_span: Option<Span>,
+}
+
+impl SourceLine {
+    pub(super) fn span(&self) -> Span {
+        Span {
+            line: self.number,
+            column: self.column,
+        }
+    }
+
+    pub(super) fn fragment(&self, text: &str) -> Self {
+        if let Some(span) = self.condition_span {
+            // A joined condition may come from a later physical line.
+            let prefix = if self.text.starts_with("кц при ") {
+                "кц при "
+            } else {
+                "при "
+            };
+            let suffix = &self.text[prefix.len()..];
+            if text.as_ptr() as usize >= suffix.as_ptr() as usize {
+                let span = span.for_slice(suffix, text);
+                return Self {
+                    number: span.line,
+                    column: span.column,
+                    text: text.to_owned(),
+                    condition_span: None,
+                };
+            }
+        }
+        Self {
+            column: self.span().for_slice(&self.text, text).column,
+            number: self.number,
+            text: text.to_owned(),
+            condition_span: self.condition_span,
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -409,6 +463,7 @@ pub(super) enum Stmt {
     While {
         condition: Expr,
         body: Vec<Stmt>,
+        until: Option<Expr>,
         span: Span,
     },
     For {
@@ -417,11 +472,13 @@ pub(super) enum Stmt {
         end: Expr,
         step: Expr,
         body: Vec<Stmt>,
+        until: Option<Expr>,
         span: Span,
     },
     Repeat {
         count: Expr,
         body: Vec<Stmt>,
+        until: Option<Expr>,
         span: Span,
     },
     RepeatUntil {

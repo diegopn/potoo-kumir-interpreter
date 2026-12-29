@@ -47,7 +47,7 @@ pub(super) fn lex_expression(
     let mut tokens = Vec::new();
     let mut at = 0usize;
     let mut column_base_byte = 0usize;
-    let mut token_column = 1usize;
+    let mut token_column = span.column.max(1);
     while at < source.len() {
         let ch =
             source_char_at(source, at).expect("byte offset must point to a character boundary");
@@ -244,7 +244,7 @@ pub(super) fn lex_expression(
                     return Err(error(Span { column, ..span }, "real exponent needs digits"));
                 }
             }
-            let raw = source[start..at].replace(['е', 'Е'], "e");
+            let raw = source[start..at].replace(['е', 'Е', 'E'], "e");
             let number = if raw.contains('.') || raw.contains('e') {
                 Value::Real(
                     raw.parse()
@@ -291,6 +291,11 @@ pub(super) fn lex_expression(
             }
             let mut words = vec![source[start..at].to_owned()];
             loop {
+                if words.len() == 1
+                    && ["не", "и", "или", "div", "mod"].contains(&normalize(&words[0]).as_str())
+                {
+                    break;
+                }
                 let whitespace = at;
                 while source_char_at(source, at).is_some_and(char::is_whitespace) {
                     at += source_char_at(source, at)
@@ -301,7 +306,9 @@ pub(super) fn lex_expression(
                     at = whitespace;
                     break;
                 };
-                if at == whitespace || !is_identifier_start(next_character) {
+                if at == whitespace
+                    || !(is_identifier_start(next_character) || next_character.is_ascii_digit())
+                {
                     at = whitespace;
                     break;
                 }

@@ -8,6 +8,27 @@ impl<H: Host> Interpreter<H> {
         program: &Program,
         span: Span,
     ) -> Result<Value, RuntimeError> {
+        if self.stack_cost + EXPR_STACK_COST > self.stack_budget {
+            return self.on_fresh_stack(|interpreter| {
+                interpreter.evaluate(expr, variables, program, span)
+            })?;
+        }
+        self.stack_cost += EXPR_STACK_COST;
+        let result = self.evaluate_inner(expr, variables, program, span);
+        self.stack_cost -= EXPR_STACK_COST;
+        result
+    }
+
+    fn evaluate_inner(
+        &mut self,
+        expr: &Expr,
+        variables: &mut BTreeMap<String, Value>,
+        program: &Program,
+        span: Span,
+    ) -> Result<Value, RuntimeError> {
+        if self.stopped {
+            return Ok(Value::Void);
+        }
         match expr {
             Expr::Literal(value) => Ok(value.clone()),
             Expr::Variable(name, location) => {
@@ -19,6 +40,18 @@ impl<H: Host> Interpreter<H> {
                         ));
                     }
                     return Ok(value.clone());
+                }
+                if program
+                    .algorithms
+                    .get(&normalize(name))
+                    .is_some_and(|algorithm| {
+                        algorithm.parameters.is_empty() && algorithm.result.is_some()
+                    })
+                {
+                    self.update_globals_from_frame(variables, program);
+                    let invocation = self.run_algorithm(name, Vec::new(), program, *location)?;
+                    self.copy_globals_to_frame(variables, program);
+                    return Ok(invocation.value);
                 }
                 if let Some(base) = negated_logical_name(name) {
                     if let Some(Value::Boolean(value)) = variables.get(&base) {
@@ -35,15 +68,48 @@ impl<H: Host> Interpreter<H> {
                 ))
             }
             Expr::Index(target, indices) => {
+                // Literal and variable indices cannot change the table during evaluation.
+                let borrowed = match target.as_ref() {
+                    Expr::Variable(name, _) if indices.iter().all(|index| matches!(index, Expr::Literal(_)) ||
+                        matches!(index, Expr::Variable(name, _) if variables.contains_key(name))) =>
+                        variables.get(name),
+                    _ => None,
+                };
+                if let Some(array) = borrowed {
+                    let indices = indices
+                        .iter()
+                        .map(|index| {
+                            let value = match index {
+                                Expr::Literal(value) => value.clone(),
+                                Expr::Variable(name, _) => {
+                                    variables.get(name).cloned().unwrap_or(Value::Void)
+                                }
+                                _ => unreachable!(),
+                            };
+                            integer(value, span)
+                        })
+                        .collect::<Result<Vec<_>, _>>()?;
+                    let value = get_index(array, &indices, span)?;
+                    if matches!(value, Value::Void) {
+                        return Err(runtime_error(
+                            span,
+                            "table element has not been assigned a value",
+                        ));
+                    }
+                    return Ok(value);
+                }
                 let array = self.evaluate(target, variables, program, span)?;
                 let indices = indices
                     .iter()
-                    .map(|i| {
-                        self.evaluate(i, variables, program, span)
-                            .and_then(|v| integer(v, span))
+                    .map(|index| {
+                        self.evaluate(index, variables, program, span)
+                            .and_then(|value| integer(value, span))
                     })
                     .collect::<Result<Vec<_>, _>>()?;
-                let value = get_index(array, &indices, span)?;
+                if self.stopped {
+                    return Ok(Value::Void);
+                }
+                let value = get_index(&array, &indices, span)?;
                 if matches!(value, Value::Void) {
                     return Err(runtime_error(
                         span,
@@ -93,6 +159,9 @@ impl<H: Host> Interpreter<H> {
                         ));
                     }
                     self.update_globals_from_frame(variables, program);
+                    if self.stopped {
+                        return Ok(Value::Void);
+                    }
                     let invocation = self.run_algorithm(name, values, program, span)?;
                     self.copy_globals_to_frame(variables, program);
                     Ok(invocation.value)
@@ -111,6 +180,9 @@ impl<H: Host> Interpreter<H> {
             }
             Expr::Unary(op, value) => {
                 let value = self.evaluate(value, variables, program, span)?;
+                if self.stopped {
+                    return Ok(Value::Void);
+                }
                 match (op, value) {
                     (UnaryOp::Negate, Value::Integer(value)) => value
                         .checked_neg()
@@ -130,7 +202,19 @@ impl<H: Host> Interpreter<H> {
             }
             Expr::Binary(left, op, right) => {
                 let left = self.evaluate(left, variables, program, span)?;
+                if self.stopped {
+                    return Ok(Value::Void);
+                }
+                if matches!(
+                    (*op, &left),
+                    (BinaryOp::And, Value::Boolean(false)) | (BinaryOp::Or, Value::Boolean(true))
+                ) {
+                    return Ok(left);
+                }
                 let right = self.evaluate(right, variables, program, span)?;
+                if self.stopped {
+                    return Ok(Value::Void);
+                }
                 eval_binary(left, *op, right, span)
             }
         }

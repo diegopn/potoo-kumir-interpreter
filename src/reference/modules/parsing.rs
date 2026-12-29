@@ -1,4 +1,3 @@
-use super::super::*;
 use super::*;
 
 pub(in crate::reference) fn match_prefixed_module_name(
@@ -94,7 +93,7 @@ pub(in crate::reference) fn parse_module_statement(
             || normalized.starts_with(&(prefix.clone() + " "))
             || normalized.starts_with(&(prefix.clone() + "("))
         {
-            let rest = source[name.len()..].trim();
+            let rest = strip_keyword_prefix(source, name).unwrap_or_default();
             let args_text = if rest.starts_with('(') && rest.ends_with(')') {
                 &rest[1..rest.len() - 1]
             } else {
@@ -103,7 +102,7 @@ pub(in crate::reference) fn parse_module_statement(
             let args = if args_text.is_empty() {
                 Vec::new()
             } else {
-                parse_expression_list(args_text, span, enabled)?
+                parse_expression_list(args_text, span.for_slice(source, args_text), enabled)?
             };
             return Ok(Some((module, name.to_owned(), args)));
         }
@@ -135,7 +134,7 @@ pub(in crate::reference) fn parse_named_call(
 ) -> Result<Option<(String, Vec<Expr>)>, Diagnostic> {
     let mut names = file_function_names().to_vec();
     names.extend([
-        "верний регистр",
+        "верхний регистр",
         "нижний регистр",
         "позиция после",
         "поз после",
@@ -146,7 +145,7 @@ pub(in crate::reference) fn parse_named_call(
             continue;
         }
         if [
-            "верний регистр",
+            "верхний регистр",
             "нижний регистр",
             "позиция",
             "поз",
@@ -194,17 +193,53 @@ pub(in crate::reference) fn parse_specific_call(
     if !starts_keyword(source, name) {
         return Ok(None);
     }
-    let rest = source[name.len()..].trim();
-    if !rest.starts_with('(') || !rest.ends_with(')') {
+    let rest = strip_keyword_prefix(source, name).unwrap_or_default();
+    if !is_single_parenthesized_call(rest) {
         return Ok(None);
     }
     let args_source = &rest[1..rest.len() - 1];
     let args = if args_source.trim().is_empty() {
         Vec::new()
     } else {
-        parse_expression_list(args_source, span, modules)?
+        parse_expression_list(args_source, span.for_slice(source, args_source), modules)?
     };
     Ok(Some((normalize(name), args)))
+}
+
+fn is_single_parenthesized_call(source: &str) -> bool {
+    if !source.starts_with('(') {
+        return false;
+    }
+    let mut depth = 0usize;
+    let mut quote = None;
+    let mut escaped = false;
+    for (index, ch) in source.char_indices() {
+        if let Some(delimiter) = quote {
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == delimiter {
+                quote = None;
+            }
+            continue;
+        }
+        match ch {
+            '\'' | '"' => quote = Some(ch),
+            '(' => depth += 1,
+            ')' => {
+                let Some(next_depth) = depth.checked_sub(1) else {
+                    return false;
+                };
+                depth = next_depth;
+                if depth == 0 {
+                    return index + ch.len_utf8() == source.len();
+                }
+            }
+            _ => {}
+        }
+    }
+    false
 }
 
 pub(in crate::reference) fn parse_call_statement(
@@ -213,7 +248,8 @@ pub(in crate::reference) fn parse_call_statement(
     modules: &[Module],
 ) -> Result<Option<(String, Vec<Expr>)>, Diagnostic> {
     let Some(open) = source.find('(') else {
-        return Ok(None);
+        let name = normalize(source.trim());
+        return Ok(valid_name(&name).then_some((name, Vec::new())));
     };
     if !source.ends_with(')') {
         return Ok(None);
@@ -226,7 +262,7 @@ pub(in crate::reference) fn parse_call_statement(
     let args = if args_text.trim().is_empty() {
         Vec::new()
     } else {
-        parse_expression_list(args_text, span, modules)?
+        parse_expression_list(args_text, span.for_slice(source, args_text), modules)?
     };
     Ok(Some((name, args)))
 }

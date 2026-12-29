@@ -92,7 +92,7 @@ This is reference-targeted coverage, not a claim of byte-for-byte or behavioral 
 - When multiple enabled modules expose an identical command spelling, dispatch follows the order of `использовать` declarations. The source manuals do not define a conflict rule for that case.
 - Ordinary variables and table elements begin undefined. Reading one before assignment raises a runtime error; the parser does not perform flow-sensitive definite-assignment analysis. Declarations in an algorithm body become available at their source position.
 - File path safety, encoding details, handle cleanup, and filesystem permissions belong to `FileHost`. The file service is not a sandbox. The interpreter checks returned file-service values against the documented result types.
-- Tables are limited to one million elements per declaration by this runtime. Execution also has a one-million-statement step limit and a recursion-depth limit of 1,024.
+- Tables are limited to one million elements per declaration by this runtime. Execution also has a one-million-statement step limit and a recursion-depth limit of 1,024 active algorithms, including the main algorithm. Deep execution uses additional 32 MiB stack segments in threads; host callbacks run on the calling thread. Thread creation can fail if the system reaches its resource limits. Stack budgets are estimates, and very small caller stacks can still overflow before a segment starts.
 - Keyboard constants use host key-code integers. The manual names the keys and permits comparisons with integers, but does not define a platform-independent numeric mapping.
 - The manuals describe random ranges as closed intervals. `Host::random_number` uses a half-open range so integer functions can include the source upper bound; a real-valued call's exact endpoint behavior depends on the generator.
 - The file manual requires handles to be closed before normal program end. `FileHost::finish()` runs after successful execution; a host remains responsible for cleaning up after runtime errors.
@@ -212,6 +212,8 @@ potoo-kumir-interpreter = { git = "https://github.com/diegopn/potoo-kumir-interp
 
 Call `parse(source)` for the classic profile or `parse_with_profile(source, Profile::HighGrade)` for the high-grade profile, then run the program with `Interpreter::new(host).run(&program)`. Implement `Host` for standard input/output, clock, waiting, and random services. Programs that use files or executor modules also require `FileHost` or `ModuleHost`.
 
+The public `subset` module is a separate, limited interpreter. It initializes numeric variables to zero, uses 64-bit integers, calls the input host once per variable, and separates output expressions with spaces. Its program and host types differ from the profile-aware API.
+
 ## License
 
 This project is licensed under [GPL-3.0-or-later](LICENSE).
@@ -237,3 +239,5 @@ No Figshare DOI is assigned for this project. Use the repository's [main branch]
 Suggested reference (ABNT NBR 6023:2018):
 
 > NASCIMENTO, Diego Pereira do. *Kumir Interpreter*. 2026. Programa de computador. Disponível em: https://github.com/diegopn/potoo-kumir-interpreter/tree/main. Acesso em: 3 dez. 2026.
+
+Local declarations may shadow globals. Changes to a local variable do not update the shadowed global. User algorithms with result parameters must be called as statements in this profile.
