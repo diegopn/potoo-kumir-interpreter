@@ -349,6 +349,15 @@ pub(super) fn lex_expression(
                     .len_utf8();
             }
             let call_follows = source_char_at(source, after_name) == Some('(');
+            let follows_operand = matches!(
+                tokens.last().map(|token: &Token| &token.kind),
+                Some(
+                    TokenKind::Literal(_)
+                        | TokenKind::Identifier(_)
+                        | TokenKind::RightParen
+                        | TokenKind::RightBracket
+                )
+            );
             let kind = match name.as_str() {
                 "да" | "истина" => TokenKind::Literal(Value::Boolean(true)),
                 "нет" | "ложь" => TokenKind::Literal(Value::Boolean(false)),
@@ -407,8 +416,8 @@ pub(super) fn lex_expression(
                 _ if modules.contains(&Module::Keyboard) && keyboard_key_code(&name).is_some() => {
                     TokenKind::Literal(Value::KeyCode(keyboard_key_code(&name).unwrap()))
                 }
-                "div" if !call_follows => TokenKind::IntegerDivide,
-                "mod" if !call_follows => TokenKind::Modulo,
+                "div" if !call_follows || follows_operand => TokenKind::IntegerDivide,
+                "mod" if !call_follows || follows_operand => TokenKind::Modulo,
                 _ => {
                     if let Some(module) = modules_for_name(&name, modules).filter(|module| {
                         call_follows

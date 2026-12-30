@@ -33,8 +33,8 @@ fn integer_division_uses_nonnegative_remainders() {
         "mod(7,0)",
         "div(7,-3)",
         "mod(7,-3)",
-        "7 div -3",
-        "7 mod -3",
+        "7 div (-3)",
+        "7 mod (-3)",
     ] {
         let source = format!("алг\nнач\nвывод {expression}\nкон");
         assert!(
