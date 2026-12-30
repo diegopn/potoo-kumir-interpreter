@@ -11,7 +11,9 @@ pub(super) fn join_implicit_pri_lines(lines: Vec<SourceLine>) -> Vec<SourceLine>
                 .is_some_and(|next| starts_keyword(&next.text, "при"))
         {
             let next = &lines[index + 1];
-            let mut condition = next.text["при".len()..].trim().to_owned();
+            let condition_text = next.text["при".len()..].trim();
+            let mut condition_span = next.span().for_slice(&next.text, condition_text);
+            let mut condition = condition_text.to_owned();
             index += 2;
             if condition.is_empty()
                 && lines.get(index).is_some_and(|next| {
@@ -21,6 +23,7 @@ pub(super) fn join_implicit_pri_lines(lines: Vec<SourceLine>) -> Vec<SourceLine>
                 })
             {
                 condition = lines[index].text.clone();
+                condition_span = lines[index].span();
                 index += 1;
             }
             let text = if condition.is_empty() {
@@ -30,7 +33,9 @@ pub(super) fn join_implicit_pri_lines(lines: Vec<SourceLine>) -> Vec<SourceLine>
             };
             joined.push(SourceLine {
                 number: line.number,
+                column: line.column,
                 text,
+                condition_span: Some(condition_span),
             });
         } else if is_keyword(&line.text, "при")
             && lines.get(index + 1).is_some_and(|next| {
@@ -42,7 +47,9 @@ pub(super) fn join_implicit_pri_lines(lines: Vec<SourceLine>) -> Vec<SourceLine>
             let next = &lines[index + 1];
             joined.push(SourceLine {
                 number: line.number,
+                column: line.column,
                 text: format!("при {}", next.text),
+                condition_span: Some(next.span()),
             });
             index += 2;
         } else {
@@ -53,14 +60,13 @@ pub(super) fn join_implicit_pri_lines(lines: Vec<SourceLine>) -> Vec<SourceLine>
     joined
 }
 
-pub(super) fn split_source_line(line: &str) -> Vec<String> {
+pub(super) fn split_source_line(line: &str) -> Vec<&str> {
     let mut output = Vec::new();
-    let mut current = String::new();
+    let mut start = 0;
     let mut quote = None;
     let mut escaped = false;
-    for ch in line.chars() {
+    for (index, ch) in line.char_indices() {
         if let Some(delimiter) = quote {
-            current.push(ch);
             if escaped {
                 escaped = false;
             } else if ch == '\\' {
@@ -71,22 +77,23 @@ pub(super) fn split_source_line(line: &str) -> Vec<String> {
             continue;
         }
         match ch {
-            '"' | '\'' => {
-                quote = Some(ch);
-                current.push(ch);
+            '"' | '\'' => quote = Some(ch),
+            '|' => {
+                output.push(&line[start..index]);
+                return output;
             }
-            '|' => break,
             ';' => {
-                output.push(std::mem::take(&mut current));
+                output.push(&line[start..index]);
+                start = index + ch.len_utf8();
             }
-            _ => current.push(ch),
+            _ => {}
         }
     }
-    output.push(current);
+    output.push(&line[start..]);
     output
 }
 
-pub(super) fn split_implicit_layout(source: &str) -> Vec<String> {
+pub(super) fn split_implicit_layout(source: &str) -> Vec<&str> {
     let mut words = Vec::new();
     let mut quote = None;
     let mut escaped = false;
@@ -166,7 +173,7 @@ pub(super) fn split_implicit_layout(source: &str) -> Vec<String> {
     boundaries.dedup();
     boundaries
         .windows(2)
-        .map(|pair| source[pair[0]..pair[1]].trim().to_owned())
+        .map(|pair| source[pair[0]..pair[1]].trim())
         .filter(|part| !part.is_empty())
         .collect()
 }

@@ -54,7 +54,7 @@ pub(in crate::reference) fn is_builtin(name: &str, profile: Profile, modules: &[
 
 pub(in crate::reference) fn is_string_module_builtin(name: &str) -> bool {
     [
-        "верний регистр",
+        "верхний регистр",
         "нижний регистр",
         "позиция",
         "поз",
@@ -164,17 +164,16 @@ pub(in crate::reference) fn builtin(
                 integer(args[0].clone(), span)?,
                 integer(args[1].clone(), span)?,
             );
-            if b == 0 {
-                return Err(runtime_error(span, "division by zero"));
-            };
-            let result = if name == "div" {
-                a.checked_div(b)
-            } else {
-                a.checked_rem(b)
-            };
-            result
-                .map(Value::Integer)
-                .ok_or_else(|| runtime_error(span, "integer division is outside the Kumir range"))
+            eval_binary(
+                Value::Integer(a),
+                if name == "div" {
+                    BinaryOp::IntegerDivide
+                } else {
+                    BinaryOp::Modulo
+                },
+                Value::Integer(b),
+                span,
+            )
         }
         "int" => {
             arity(1)?;
@@ -183,10 +182,10 @@ pub(in crate::reference) fn builtin(
         "sqrt" => {
             arity(1)?;
             let v = numeric(0)?;
-            if v < 0.0 {
-                Err(runtime_error(span, "square root of a negative value"))
-            } else {
+            if v >= 0.0 {
                 Ok(Value::Real(v.sqrt()))
+            } else {
+                Err(runtime_error(span, "invalid square root argument"))
             }
         }
         "sin" => {
@@ -203,23 +202,27 @@ pub(in crate::reference) fn builtin(
         }
         "ctg" => {
             arity(1)?;
-            let v = numeric(0)?.tan();
+            let v = numeric(0)?;
             if v == 0.0 {
                 Err(runtime_error(
                     span,
                     "cotangent is undefined at this argument",
                 ))
             } else {
-                Ok(Value::Real(1.0 / v))
+                Ok(Value::Real(1.0 / v.tan()))
             }
         }
-        "arcsin" => {
+        "arcsin" | "arccos" => {
             arity(1)?;
-            Ok(Value::Real(numeric(0)?.asin()))
-        }
-        "arccos" => {
-            arity(1)?;
-            Ok(Value::Real(numeric(0)?.acos()))
+            let v = numeric(0)?;
+            if !(-1.0..=1.0).contains(&v) {
+                return Err(runtime_error(span, "invalid trigonometric argument"));
+            }
+            Ok(Value::Real(if name == "arcsin" {
+                v.asin()
+            } else {
+                v.acos()
+            }))
         }
         "arctg" => {
             arity(1)?;
@@ -227,17 +230,16 @@ pub(in crate::reference) fn builtin(
         }
         "arcctg" => {
             arity(1)?;
-            Ok(Value::Real(
-                std::f64::consts::FRAC_PI_2 - numeric(0)?.atan(),
-            ))
+            Ok(Value::Real((1.0 / numeric(0)?).atan()))
         }
-        "ln" => {
+        "ln" | "lg" => {
             arity(1)?;
-            Ok(Value::Real(numeric(0)?.ln()))
-        }
-        "lg" => {
-            arity(1)?;
-            Ok(Value::Real(numeric(0)?.log10()))
+            let v = numeric(0)?;
+            if v > 0.0 {
+                Ok(Value::Real(if name == "ln" { v.ln() } else { v.log10() }))
+            } else {
+                Err(runtime_error(span, "invalid logarithm argument"))
+            }
         }
         "exp" => {
             arity(1)?;
@@ -336,7 +338,7 @@ pub(in crate::reference) fn builtin(
                 integer(args[0].clone(), span)?.max(1) as usize,
             )))
         }
-        "верний регистр" => {
+        "верхний регистр" => {
             arity(1)?;
             Ok(Value::String(args[0].to_string().to_uppercase()))
         }

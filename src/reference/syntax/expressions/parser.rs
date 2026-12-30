@@ -6,6 +6,7 @@ pub(in crate::reference::syntax) fn parse_expression(
     modules: &[Module],
 ) -> Result<Expr, Diagnostic> {
     let trimmed = source.trim();
+    let span = span.for_slice(source, trimmed);
     if let Some((name, args)) = parse_named_call(trimmed, span, modules)? {
         return Ok(Expr::Call(name, args));
     }
@@ -88,6 +89,11 @@ impl ExpressionParser {
             };
             let op = *op;
             self.at += 1;
+            if matches!(self.peek(), TokenKind::Plus | TokenKind::Minus) {
+                return Err(self.error_here(
+                    "parenthesize a signed operand after a binary operator, for example 3 + (-2)",
+                ));
+            }
             let rhs = next(self)?;
             expr = Expr::Binary(Box::new(expr), op, Box::new(rhs));
         }
@@ -110,6 +116,11 @@ impl ExpressionParser {
         let mut expr = self.primary()?;
         if matches!(self.peek(), TokenKind::Power) {
             self.at += 1;
+            if matches!(self.peek(), TokenKind::Plus | TokenKind::Minus) {
+                return Err(self.error_here(
+                    "parenthesize a signed operand after a binary operator, for example 3 + (-2)",
+                ));
+            }
             let rhs = self.unary()?;
             expr = Expr::Binary(Box::new(expr), BinaryOp::Power, Box::new(rhs));
         }

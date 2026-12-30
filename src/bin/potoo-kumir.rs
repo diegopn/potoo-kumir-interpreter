@@ -33,6 +33,17 @@ impl Host for CliHost {
             .write_all(text.as_bytes())
             .map_err(|error| error.to_string())
     }
+
+    fn pause(&mut self) -> Result<(), String> {
+        Err("pause is unavailable in the command-line host".to_owned())
+    }
+
+    fn wait_millis(&mut self, millis: i32) -> Result<(), String> {
+        let millis =
+            u64::try_from(millis).map_err(|_| "wait duration must be nonnegative".to_owned())?;
+        std::thread::sleep(std::time::Duration::from_millis(millis));
+        Ok(())
+    }
 }
 
 fn main() {
@@ -80,5 +91,20 @@ fn run() -> Result<(), String> {
         (Err(error), Ok(())) => Err(error.to_string()),
         (Ok(_), Err(error)) => Err(error.to_string()),
         (Err(runtime), Err(output)) => Err(format!("{runtime}; failed to flush output: {output}")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{CliHost, Host};
+
+    #[test]
+    fn system_services_do_not_silently_skip_pause_or_accept_negative_waits() {
+        let mut host = CliHost::new();
+        assert!(host.pause().unwrap_err().contains("unavailable"));
+        assert!(host.wait_millis(-1).is_err());
+        assert!(host.wait_millis(0).is_ok());
+        assert!(host.time_millis().is_err());
+        assert!(host.random_number(0.0, 1.0).is_err());
     }
 }

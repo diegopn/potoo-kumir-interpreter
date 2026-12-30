@@ -53,6 +53,13 @@ pub(in crate::reference) fn assign_value(
         | (Type::KeyCode, v @ Value::KeyCode(_))
         | (Type::File, v @ Value::File(_)) => Ok(v),
         (Type::String, Value::Character(v)) => Ok(Value::String(v.to_string())),
+        (Type::Character, Value::String(text)) => {
+            let mut chars = text.chars();
+            match (chars.next(), chars.next()) {
+                (Some(character), None) => Ok(Value::Character(character)),
+                _ => Err(runtime_error(span, "character requires exactly one symbol")),
+            }
+        }
         (Type::Table { element, bounds }, Value::Table(mut table)) => {
             if !bounds.is_empty() && bounds != &table.bounds {
                 return Err(runtime_error(

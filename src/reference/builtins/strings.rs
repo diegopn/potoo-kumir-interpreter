@@ -159,55 +159,27 @@ pub(in crate::reference) fn cp1251_char(code: i32) -> Option<char> {
     })
 }
 
-pub(in crate::reference) fn split_input_values(source: &str) -> Result<Vec<String>, String> {
-    let mut values = Vec::new();
-    let mut current = String::new();
-    let mut quote = None;
-    let mut escaped = false;
-    let mut token_started = false;
-    for ch in source.chars() {
-        if let Some(delimiter) = quote {
-            if escaped {
-                current.push(match ch {
-                    'n' => '\n',
-                    'r' => '\r',
-                    't' => '\t',
-                    other => other,
-                });
-                escaped = false;
-            } else if ch == '\\' {
-                escaped = true;
-            } else if ch == delimiter {
-                quote = None;
-            } else {
-                current.push(ch);
-            }
-            continue;
-        }
-        match ch {
-            '"' | '\'' => {
-                quote = Some(ch);
-                token_started = true;
-            }
-            ch if ch.is_whitespace() => {
-                if token_started {
-                    values.push(std::mem::take(&mut current));
-                    token_started = false;
-                }
-            }
-            _ => {
-                current.push(ch);
-                token_started = true;
-            }
-        }
+pub(in crate::reference) fn take_input_value<'a>(
+    source: &mut &'a str,
+    ty: &Type,
+) -> Option<&'a str> {
+    if matches!(ty, Type::String) {
+        return Some(std::mem::take(source));
     }
-    if quote.is_some() {
-        return Err("input contains an unterminated quoted value".to_owned());
+    if matches!(ty, Type::Character) {
+        let ch = source.chars().next()?;
+        let (value, rest) = source.split_at(ch.len_utf8());
+        *source = rest;
+        return Some(value);
     }
-    if token_started {
-        values.push(current);
+    *source = source.trim_start_matches([' ', '\t', '\n', '\r']);
+    if source.is_empty() {
+        return None;
     }
-    Ok(values)
+    let end = source.find([' ', '\t', '\n']).unwrap_or(source.len());
+    let (value, rest) = source.split_at(end);
+    *source = rest;
+    Some(value)
 }
 
 pub(in crate::reference) fn parse_input(
@@ -215,7 +187,10 @@ pub(in crate::reference) fn parse_input(
     ty: &Type,
     span: Span,
 ) -> Result<Value, RuntimeError> {
-    let raw = raw.trim();
+    let raw = match ty {
+        Type::String | Type::Character => raw,
+        _ => raw.trim(),
+    };
     match ty {
         Type::Integer => raw
             .parse::<i32>()

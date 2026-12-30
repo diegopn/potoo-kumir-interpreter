@@ -39,7 +39,7 @@ impl Parser {
                         }
                         for (index, argument) in arguments.iter().enumerate() {
                             if index == result_index {
-                                validate_lvalue(argument, &visible)?;
+                                validate_lvalue(argument, &visible, algorithms)?;
                                 if let Expr::Variable(name, _) = argument {
                                     if visible.get(name).is_some_and(|symbol| symbol.constant) {
                                         return Err(error(
@@ -49,7 +49,7 @@ impl Parser {
                                     }
                                 }
                             } else {
-                                validate_expr(argument, &visible)?;
+                                validate_expr(argument, &visible, algorithms)?;
                             }
                         }
                     } else if let Some(callee) = algorithms.get(&normalize(name)) {
@@ -64,14 +64,14 @@ impl Parser {
                         }
                         for (parameter, argument) in callee.parameters.iter().zip(arguments) {
                             if parameter.mode == ParameterMode::Argument {
-                                validate_expr(argument, &visible)?;
+                                validate_expr(argument, &visible, algorithms)?;
                             } else {
-                                validate_lvalue(argument, &visible)?;
+                                validate_lvalue(argument, &visible, algorithms)?;
                             }
                         }
                     } else {
                         for arg in arguments {
-                            validate_expr(arg, &visible)?;
+                            validate_expr(arg, &visible, algorithms)?;
                         }
                     }
                 }
@@ -87,33 +87,33 @@ impl Parser {
                             ));
                         }
                         if let Some(initial) = &declaration.initial {
-                            validate_expr(initial, &visible)?;
+                            validate_expr(initial, &visible, algorithms)?;
                         }
                         visible.insert(name.clone(), declaration.clone());
                     }
                 }
                 Stmt::Assign { target, value, .. } => {
-                    validate_lvalue(target, &visible)?;
-                    validate_expr(value, &visible)?;
+                    validate_lvalue(target, &visible, algorithms)?;
+                    validate_expr(value, &visible, algorithms)?;
                 }
                 Stmt::Input { targets, .. } => {
                     for target in targets {
                         if let InputPart::Target(target) = target {
-                            validate_lvalue(target, &visible)?;
+                            validate_lvalue(target, &visible, algorithms)?;
                         }
                     }
                 }
                 Stmt::Output { values, .. } => {
                     for value in values {
                         if let OutputPart::Value(expr) = value {
-                            validate_expr(expr, &visible)?;
+                            validate_expr(expr, &visible, algorithms)?;
                         }
                     }
                 }
                 Stmt::If {
                     condition, yes, no, ..
                 } => {
-                    validate_expr(condition, &visible)?;
+                    validate_expr(condition, &visible, algorithms)?;
                     self.validate_block(yes, algorithms, &visible)?;
                     self.validate_block(no, algorithms, &visible)?;
                 }
@@ -124,23 +124,32 @@ impl Parser {
                     ..
                 } => {
                     if let Some(value) = value {
-                        validate_expr(value, &visible)?;
+                        validate_expr(value, &visible, algorithms)?;
                     }
                     for (labels, body) in branches {
                         for label in labels {
-                            validate_expr(label, &visible)?;
+                            validate_expr(label, &visible, algorithms)?;
                         }
                         self.validate_block(body, algorithms, &visible)?;
                     }
                     self.validate_block(otherwise, algorithms, &visible)?;
                 }
                 Stmt::While {
-                    condition, body, ..
+                    condition,
+                    body,
+                    until,
+                    ..
+                } => {
+                    validate_expr(condition, &visible, algorithms)?;
+                    if let Some(until) = until {
+                        validate_expr(until, &visible, algorithms)?;
+                    }
+                    self.validate_block(body, algorithms, &visible)?;
                 }
-                | Stmt::RepeatUntil {
+                Stmt::RepeatUntil {
                     body, condition, ..
                 } => {
-                    validate_expr(condition, &visible)?;
+                    validate_expr(condition, &visible, algorithms)?;
                     self.validate_block(body, algorithms, &visible)?;
                 }
                 Stmt::For {
@@ -149,6 +158,7 @@ impl Parser {
                     end,
                     step,
                     body,
+                    until,
                     span,
                 } => {
                     let Some(declaration) = visible.get(name) else {
@@ -160,13 +170,21 @@ impl Parser {
                     if declaration.constant {
                         return Err(error(*span, "counted-loop variable is read-only"));
                     }
-                    validate_expr(start, &visible)?;
-                    validate_expr(end, &visible)?;
-                    validate_expr(step, &visible)?;
+                    validate_expr(start, &visible, algorithms)?;
+                    validate_expr(end, &visible, algorithms)?;
+                    validate_expr(step, &visible, algorithms)?;
+                    if let Some(until) = until {
+                        validate_expr(until, &visible, algorithms)?;
+                    }
                     self.validate_block(body, algorithms, &visible)?;
                 }
-                Stmt::Repeat { count, body, .. } => {
-                    validate_expr(count, &visible)?;
+                Stmt::Repeat {
+                    count, body, until, ..
+                } => {
+                    validate_expr(count, &visible, algorithms)?;
+                    if let Some(until) = until {
+                        validate_expr(until, &visible, algorithms)?;
+                    }
                     self.validate_block(body, algorithms, &visible)?;
                 }
                 Stmt::Loop { body, .. } => self.validate_block(body, algorithms, &visible)?,
@@ -200,9 +218,9 @@ impl Parser {
                             .zip(module_argument_modes(*module, name, arguments.len()))
                     {
                         if mode == ModuleArgumentMode::Argument {
-                            validate_expr(arg, &visible)?;
+                            validate_expr(arg, &visible, algorithms)?;
                         } else {
-                            validate_lvalue(arg, &visible)?;
+                            validate_lvalue(arg, &visible, algorithms)?;
                         }
                     }
                 }
@@ -214,10 +232,10 @@ impl Parser {
                         ));
                     }
                     for arg in file_exprs(request) {
-                        validate_expr(arg, &visible)?;
+                        validate_expr(arg, &visible, algorithms)?;
                     }
                 }
-                Stmt::Assert { condition, .. } => validate_expr(condition, &visible)?,
+                Stmt::Assert { condition, .. } => validate_expr(condition, &visible, algorithms)?,
                 Stmt::Newline { .. }
                 | Stmt::Exit { .. }
                 | Stmt::Stop { .. }
@@ -275,7 +293,7 @@ impl Parser {
                         span,
                     )?;
                     if let (Some(expected), Some(actual)) = (target_type, value_type) {
-                        require_assignable(&expected, &actual, span)?;
+                        require_expression_assignable(&expected, &actual, value, span)?;
                     }
                 }
                 Stmt::Input { targets, .. } => {
@@ -344,9 +362,25 @@ impl Parser {
                     self.validate_types_block(otherwise, algorithms, &visible)?;
                 }
                 Stmt::While {
-                    condition, body, ..
+                    condition,
+                    body,
+                    until,
+                    ..
+                } => {
+                    for condition in std::iter::once(condition).chain(until.iter()) {
+                        validate_expression_expected(
+                            condition,
+                            &Type::Boolean,
+                            &visible,
+                            algorithms,
+                            self.profile,
+                            &self.modules,
+                            span,
+                        )?;
+                    }
+                    self.validate_types_block(body, algorithms, &visible)?;
                 }
-                | Stmt::RepeatUntil {
+                Stmt::RepeatUntil {
                     body, condition, ..
                 } => {
                     validate_expression_expected(
@@ -365,6 +399,7 @@ impl Parser {
                     end,
                     step,
                     body,
+                    until,
                     ..
                 } => {
                     for expression in [start, end, step] {
@@ -378,9 +413,22 @@ impl Parser {
                             span,
                         )?;
                     }
+                    if let Some(until) = until {
+                        validate_expression_expected(
+                            until,
+                            &Type::Boolean,
+                            &visible,
+                            algorithms,
+                            self.profile,
+                            &self.modules,
+                            span,
+                        )?;
+                    }
                     self.validate_types_block(body, algorithms, &visible)?;
                 }
-                Stmt::Repeat { count, body, .. } => {
+                Stmt::Repeat {
+                    count, body, until, ..
+                } => {
                     validate_expression_expected(
                         count,
                         &Type::Integer,
@@ -390,6 +438,17 @@ impl Parser {
                         &self.modules,
                         span,
                     )?;
+                    if let Some(until) = until {
+                        validate_expression_expected(
+                            until,
+                            &Type::Boolean,
+                            &visible,
+                            algorithms,
+                            self.profile,
+                            &self.modules,
+                            span,
+                        )?;
+                    }
                     self.validate_types_block(body, algorithms, &visible)?;
                 }
                 Stmt::Loop { body, .. } => {

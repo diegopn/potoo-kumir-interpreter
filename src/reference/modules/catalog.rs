@@ -39,6 +39,7 @@ pub(in crate::reference) fn module_expression_names(module: Module) -> &'static 
             "клетка чистая",
             "@@есть точка",
             "@@клетка закрашена",
+            "@@финишная",
             "@@положение робота x",
             "@@положение робота y",
             "@@размер поля x",
@@ -379,7 +380,7 @@ pub(in crate::reference) fn module_argument_modes(
     let mut modes = vec![ModuleArgumentMode::Argument; argument_count];
     if module == Module::Painter && normalize(name).starts_with("разложить в ") {
         for mode in modes.iter_mut().skip(1) {
-            *mode = ModuleArgumentMode::ArgumentResult;
+            *mode = ModuleArgumentMode::Result;
         }
     } else if module == Module::Robot
         && matches!(normalize(name).as_str(), "@@размер поля" | "@@робот")
@@ -455,7 +456,8 @@ pub(in crate::reference) fn module_expected_arity(module: Module, name: &str) ->
             }
         }
         Module::IsometricRobot => {
-            if matches(&["@@есть точка", "@@клетка закрашена"]) {
+            if matches(&["@@есть точка", "@@клетка закрашена", "@@финишная"])
+            {
                 Some(2)
             } else if matches(&[
                 "@@положение робота x",

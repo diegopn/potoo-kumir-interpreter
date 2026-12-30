@@ -31,7 +31,7 @@ pub(in crate::reference) fn validate_assignment_type(
     let actual =
         infer_expression_type(expression, declarations, algorithms, profile, modules, span)?;
     if let Some(actual) = actual {
-        require_assignable(expected, &actual, span)?;
+        require_expression_assignable(expected, &actual, expression, span)?;
     }
     Ok(())
 }
@@ -48,9 +48,22 @@ pub(in crate::reference) fn validate_expression_expected(
     let actual =
         infer_expression_type(expression, declarations, algorithms, profile, modules, span)?;
     if let Some(actual) = actual {
-        require_assignable(expected, &actual, span)?;
+        require_expression_assignable(expected, &actual, expression, span)?;
     }
     Ok(())
+}
+
+pub(in crate::reference) fn require_expression_assignable(
+    expected: &Type,
+    actual: &Type,
+    expression: &Expr,
+    span: Span,
+) -> Result<(), Diagnostic> {
+    if matches!((expected, expression), (Type::Character, Expr::Literal(Value::String(text))) if text.chars().count() == 1)
+    {
+        return Ok(());
+    }
+    require_assignable(expected, actual, span)
 }
 
 pub(in crate::reference) fn require_assignable(
@@ -181,6 +194,12 @@ pub(in crate::reference) fn infer_expression_type(
                 .is_some_and(|declaration| declaration.ty == Type::Boolean)
             {
                 return Ok(Some(Type::Boolean));
+            }
+            if let Some(algorithm) = algorithms.get(&normalize(name))
+                && algorithm.parameters.is_empty()
+                && algorithm.result.is_some()
+            {
+                return Ok(algorithm.result.clone());
             }
             Err(error(
                 *variable_span,

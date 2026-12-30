@@ -20,6 +20,17 @@ pub(in crate::reference) fn validate_call_types(
                 ),
             ));
         }
+        if value_context
+            && algorithm
+                .parameters
+                .iter()
+                .any(|parameter| parameter.mode != ParameterMode::Argument)
+        {
+            return Err(error(
+                span,
+                "result parameters of user algorithms require a statement call",
+            ));
+        }
         for (parameter, argument) in algorithm.parameters.iter().zip(arguments) {
             let argument_type = if parameter.mode == ParameterMode::Argument {
                 infer_expression_type(argument, declarations, algorithms, profile, modules, span)?
@@ -27,7 +38,7 @@ pub(in crate::reference) fn validate_call_types(
                 infer_target_type(argument, declarations, algorithms, profile, modules, span)?
             };
             if let Some(argument_type) = argument_type {
-                require_assignable(&parameter.ty, &argument_type, span)?;
+                require_expression_assignable(&parameter.ty, &argument_type, argument, span)?;
                 if parameter.mode != ParameterMode::Argument
                     && !type_accepts(&argument_type, &parameter.ty)
                 {
@@ -182,6 +193,7 @@ pub(in crate::reference) fn validate_builtin_call_types(
         "цел" => {
             arity(&[1, 2])?;
             if arguments.len() == 2 {
+                expect_text(0)?;
                 expect(1, &Type::Integer)?;
             } else {
                 expect_numeric(0)?;
@@ -190,6 +202,7 @@ pub(in crate::reference) fn validate_builtin_call_types(
         "вещ" => {
             arity(&[1, 2])?;
             if arguments.len() == 2 {
+                expect_text(0)?;
                 expect_numeric(1)?;
             } else {
                 expect_numeric(0)?;
@@ -282,7 +295,7 @@ pub(in crate::reference) fn validate_builtin_call_types(
             expect_text(1)?;
             expect_text(2)?;
         }
-        "верний регистр" | "нижний регистр" => {
+        "верхний регистр" | "нижний регистр" => {
             arity(&[1])?;
             expect_text(0)?;
         }
@@ -415,7 +428,7 @@ pub(in crate::reference) fn builtin_result_type(name: &str) -> Option<Type> {
     match name.as_str() {
         "лог" => Some(Type::Boolean),
         "символ" | "юнисимвол" => Some(Type::Character),
-        "цел_в_лит" | "вещ_в_лит" | "верний регистр" | "нижний регистр" => {
+        "цел_в_лит" | "вещ_в_лит" | "верхний регистр" | "нижний регистр" => {
             Some(Type::String)
         }
         "лит_в_цел" => Some(Type::Integer),

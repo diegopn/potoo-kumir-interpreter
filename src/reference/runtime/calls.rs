@@ -388,7 +388,8 @@ impl<H: Host> Interpreter<H> {
                     format!("undefined variable `{target}`"),
                 ));
             };
-            if !matches!(old, Value::Boolean(_)) {
+            // The type and mutability of the destination were checked during analysis.
+            if !matches!(old, Value::Boolean(_) | Value::Void) {
                 return Err(runtime_error(
                     *location,
                     "conversion result parameter must have logical type",

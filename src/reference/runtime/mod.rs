@@ -6,7 +6,10 @@ pub struct Interpreter<H: Host> {
     execution_context: ExecutionContext,
     steps: usize,
     recursion: usize,
+    stack_cost: usize,
+    stack_budget: usize,
     globals: BTreeMap<String, Value>,
+    shadowed_globals: BTreeSet<String>,
     last_variables: BTreeMap<String, Value>,
     stopped: bool,
     routed_input: Option<Value>,
@@ -28,7 +31,14 @@ struct AlgorithmInvocation {
 mod calls;
 mod evaluation;
 mod execution;
+mod host_thread;
 mod state;
+
+// Blocks and algorithms use more native stack than expression entries.
+const CALLER_STACK_BUDGET: usize = 20;
+const SEGMENT_STACK_BUDGET: usize = 512;
+const FRAME_STACK_COST: usize = 4;
+const EXPR_STACK_COST: usize = 2;
 
 impl<H: Host> Interpreter<H> {
     pub fn new(host: H) -> Self {
@@ -37,7 +47,10 @@ impl<H: Host> Interpreter<H> {
             execution_context: ExecutionContext::Student,
             steps: 0,
             recursion: 0,
+            stack_cost: 0,
+            stack_budget: CALLER_STACK_BUDGET,
             globals: BTreeMap::new(),
+            shadowed_globals: BTreeSet::new(),
             last_variables: BTreeMap::new(),
             stopped: false,
             routed_input: None,
@@ -55,7 +68,9 @@ impl<H: Host> Interpreter<H> {
     pub fn run(&mut self, program: &Program) -> Result<Execution, RuntimeError> {
         self.steps = 0;
         self.recursion = 0;
+        self.stack_cost = 0;
         self.globals.clear();
+        self.shadowed_globals.clear();
         self.last_variables.clear();
         self.stopped = false;
         self.routed_input = None;
@@ -82,6 +97,7 @@ impl<H: Host> Interpreter<H> {
             preconditions: Vec::new(),
             postconditions: Vec::new(),
             declarations: program.global_declarations.clone(),
+            initializers: Vec::new(),
             body_declarations: BTreeSet::new(),
             body: program.preamble.clone(),
             span: Span::default(),

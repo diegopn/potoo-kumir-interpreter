@@ -12,7 +12,7 @@ pub(in crate::reference) fn render_output(values: &[Option<Value>]) -> String {
 }
 
 pub(in crate::reference) fn get_index(
-    value: Value,
+    value: &Value,
     indices: &[i32],
     span: Span,
 ) -> Result<Value, RuntimeError> {
@@ -45,6 +45,7 @@ pub(in crate::reference) fn set_index(
     table: &mut ArrayValue,
     indices: &[i32],
     value: Value,
+    element_type: &Type,
     span: Span,
 ) -> Result<(), RuntimeError> {
     if indices.len() != table.bounds.len() {
@@ -65,7 +66,7 @@ pub(in crate::reference) fn set_index(
     let Some(slot) = table.values.get_mut(flat) else {
         return Err(runtime_error(span, "table index is unavailable"));
     };
-    *slot = assign_value(value, &value_type(slot), span)?;
+    *slot = assign_value(value, element_type, span)?;
     Ok(())
 }
 

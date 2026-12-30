@@ -7,6 +7,11 @@ pub(in crate::reference) fn eval_binary(
     span: Span,
 ) -> Result<Value, RuntimeError> {
     use BinaryOp::*;
+    if let (Value::File(a), Value::File(b)) = (&left, &right) {
+        if matches!(op, Equal | NotEqual) {
+            return Ok(Value::Boolean(if op == Equal { a == b } else { a != b }));
+        }
+    }
     if matches!(
         op,
         Equal | NotEqual | Less | LessEqual | Greater | GreaterEqual
@@ -134,9 +139,11 @@ pub(in crate::reference) fn numeric_binary(
             Add => a.checked_add(b),
             Subtract => a.checked_sub(b),
             Multiply => a.checked_mul(b),
-            IntegerDivide if b != 0 => a.checked_div(b),
-            Modulo if b != 0 => a.checked_rem(b),
-            IntegerDivide | Modulo => return Err(runtime_error(span, "division by zero")),
+            IntegerDivide if b > 0 => Some(a.div_euclid(b)),
+            Modulo if b > 0 => Some(a.rem_euclid(b)),
+            IntegerDivide | Modulo => {
+                return Err(runtime_error(span, "integer divisor must be positive"));
+            }
             _ => None,
         };
         return result
@@ -152,10 +159,7 @@ pub(in crate::reference) fn numeric_binary(
         Multiply => Ok(Value::Real(x * y)),
         Divide if y != 0.0 => Ok(Value::Real(x / y)),
         Divide => Err(runtime_error(span, "division by zero")),
-        IntegerDivide if y != 0.0 => checked_real_integer((x / y).trunc(), span),
-        IntegerDivide => Err(runtime_error(span, "division by zero")),
-        Modulo if y != 0.0 => Ok(Value::Real(x % y)),
-        Modulo => Err(runtime_error(span, "division by zero")),
+        IntegerDivide | Modulo => Err(runtime_error(span, "integer division requires integers")),
         Power => Ok(Value::Real(x.powf(y))),
         _ => Err(runtime_error(span, "invalid numeric operator")),
     }

@@ -121,7 +121,11 @@ impl<H: Host> Interpreter<H> {
                 let Some(Value::Table(mut table)) = variables.remove(name) else {
                     return Err(runtime_error(span, format!("`{name}` is not a table")));
                 };
-                let result = set_index(&mut table, &indices, value, span);
+                let Type::Table { element, .. } = &declaration.ty else {
+                    variables.insert(name.clone(), Value::Table(table));
+                    return Err(runtime_error(span, "indexed target is not a table"));
+                };
+                let result = set_index(&mut table, &indices, value, element, span);
                 variables.insert(name.clone(), Value::Table(table));
                 result
             }
