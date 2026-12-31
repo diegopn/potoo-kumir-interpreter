@@ -4,7 +4,7 @@ pub(in crate::reference) fn normalize(source: &str) -> String {
     normalized_chars(source).collect()
 }
 
-fn normalized_chars(source: &str) -> impl Iterator<Item = char> + '_ {
+pub(in crate::reference) fn normalized_chars(source: &str) -> impl Iterator<Item = char> + '_ {
     let mut chars = source
         .trim()
         .chars()
@@ -99,31 +99,28 @@ pub(in crate::reference) fn split_keyword<'a>(
     source: &'a str,
     keyword: &str,
 ) -> Option<(&'a str, &'a str)> {
-    let words = source
-        .split_whitespace()
-        .scan(0usize, |cursor, word| {
-            let offset = source[*cursor..].find(word)? + *cursor;
-            let end = offset + word.len();
-            *cursor = end;
-            Some((normalize(word), offset, end))
-        })
-        .collect::<Vec<_>>();
-    let wanted = normalize(keyword)
-        .split_whitespace()
-        .map(str::to_owned)
-        .collect::<Vec<_>>();
-    if wanted.is_empty() || wanted.len() > words.len() {
-        return None;
-    }
-    for start in 0..=words.len().saturating_sub(wanted.len()) {
-        if words[start..start + wanted.len()]
-            .iter()
-            .map(|(word, _, _)| word)
-            .eq(wanted.iter())
-        {
-            let left = words[start].1;
-            let right = words[start + wanted.len() - 1].2;
-            return Some((source[..left].trim_end(), source[right..].trim_start()));
+    let mut wanted = keyword.split_whitespace();
+    let first = wanted.next()?;
+    let mut words = source.split_whitespace().scan(0usize, |cursor, word| {
+        let start = source[*cursor..].find(word)? + *cursor;
+        let end = start + word.len();
+        *cursor = end;
+        Some((word, start, end))
+    });
+    while let Some((word, start, mut end)) = words.next() {
+        if !is_keyword(word, first) {
+            continue;
+        }
+        let mut following = words.clone();
+        if wanted.clone().all(|expected| {
+            if let Some((word, _, next_end)) = following.next() {
+                end = next_end;
+                is_keyword(word, expected)
+            } else {
+                false
+            }
+        }) {
+            return Some((source[..start].trim_end(), source[end..].trim_start()));
         }
     }
     None
@@ -253,5 +250,14 @@ mod tests {
                 "is_keyword({source:?}, {keyword:?})"
             );
         }
+    }
+    #[test]
+    fn split_keyword_matches_complete_words_with_original_offsets() {
+        assert_eq!(
+            super::split_keyword("a то нет ТО\tПРИ  конец", "то при"),
+            Some(("a то нет", "конец"))
+        );
+        assert_eq!(super::split_keyword("тоник при", "то при"), None);
+        assert_eq!(super::split_keyword("то при", "  "), None);
     }
 }

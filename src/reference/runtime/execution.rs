@@ -66,7 +66,8 @@ impl<H: Host> Interpreter<H> {
         }
         let algorithm = program
             .algorithms
-            .get(&normalize(name))
+            .get(name)
+            .or_else(|| program.algorithms.get(&normalize(name)))
             .ok_or_else(|| runtime_error(call_span, format!("unknown algorithm `{name}`")))?;
         if arguments.len() != algorithm.parameters.len() {
             return Err(runtime_error(
@@ -100,7 +101,7 @@ impl<H: Host> Interpreter<H> {
                     } else {
                         assign_value(value, &parameter.ty, call_span)?
                     };
-                variables.insert(normalize(&parameter.name), value);
+                variables.insert(parameter.name.clone(), value);
             }
             for (key, declaration) in &algorithm.declarations {
                 if algorithm.body_declarations.contains(key) {
@@ -171,7 +172,7 @@ impl<H: Host> Interpreter<H> {
                 .map(|parameter| match parameter.mode {
                     ParameterMode::Argument => None,
                     ParameterMode::Result | ParameterMode::ArgumentResult => {
-                        variables.get(&normalize(&parameter.name)).cloned()
+                        variables.get(&parameter.name).cloned()
                     }
                 })
                 .collect();
@@ -193,7 +194,8 @@ impl<H: Host> Interpreter<H> {
     ) -> Result<Value, RuntimeError> {
         let callee = program
             .algorithms
-            .get(&normalize(name))
+            .get(name)
+            .or_else(|| program.algorithms.get(&normalize(name)))
             .ok_or_else(|| runtime_error(span, format!("unknown algorithm `{name}`")))?;
         if arguments.len() != callee.parameters.len() {
             return Err(runtime_error(
@@ -423,7 +425,9 @@ impl<H: Host> Interpreter<H> {
                         .is_some()
                     {
                         Flow::Continue
-                    } else if program.algorithms.contains_key(&normalize(name)) {
+                    } else if program.algorithms.contains_key(name)
+                        || program.algorithms.contains_key(&normalize(name))
+                    {
                         let _ = self.invoke_algorithm(
                             name, arguments, algorithm, variables, program, *span,
                         )?;
@@ -499,7 +503,7 @@ impl<H: Host> Interpreter<H> {
             return Ok(());
         }
         if let Expr::Variable(name, _) = target {
-            if normalize(name) == algorithm.name {
+            if *name == algorithm.name {
                 if let Some(ty) = &algorithm.result {
                     variables.insert("знач".to_owned(), assign_value(result, ty, span)?);
                     return Ok(());
@@ -692,7 +696,11 @@ impl<H: Host> Interpreter<H> {
                 let mut value = start;
                 while if step > 0 { value <= end } else { value >= end } {
                     self.tick(*span)?;
-                    variables.insert(name.clone(), Value::Integer(value));
+                    if let Some(slot) = variables.get_mut(name) {
+                        *slot = Value::Integer(value);
+                    } else {
+                        variables.insert(name.clone(), Value::Integer(value));
+                    }
                     match self.execute_block(body, algorithm, program, variables)? {
                         Flow::Exit => break,
                         Flow::Continue => {}

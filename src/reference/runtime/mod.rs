@@ -99,7 +99,7 @@ impl<H: Host> Interpreter<H> {
             declarations: program.global_declarations.clone(),
             initializers: Vec::new(),
             body_declarations: BTreeSet::new(),
-            body: program.preamble.clone(),
+            body: Vec::new(),
             span: Span::default(),
         };
         let mut globals = self.globals.clone();
@@ -115,7 +115,7 @@ impl<H: Host> Interpreter<H> {
             host.finish()
                 .map_err(|message| runtime_error(Span { line: 1, column: 1 }, message))?;
         }
-        let variables = self.last_variables.clone();
+        let variables = std::mem::take(&mut self.last_variables);
         Ok(Execution {
             variables,
             steps: self.steps,

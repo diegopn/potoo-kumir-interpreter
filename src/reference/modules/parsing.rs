@@ -90,8 +90,9 @@ pub(in crate::reference) fn parse_module_statement(
         }
         let prefix = normalize(name);
         if normalized == prefix
-            || normalized.starts_with(&(prefix.clone() + " "))
-            || normalized.starts_with(&(prefix.clone() + "("))
+            || normalized
+                .strip_prefix(&prefix)
+                .is_some_and(|rest| rest.starts_with([' ', '(']))
         {
             let rest = strip_keyword_prefix(source, name).unwrap_or_default();
             let args_text = if rest.starts_with('(') && rest.ends_with(')') {
@@ -132,15 +133,19 @@ pub(in crate::reference) fn parse_named_call(
     span: Span,
     modules: &[Module],
 ) -> Result<Option<(String, Vec<Expr>)>, Diagnostic> {
-    let mut names = file_function_names().to_vec();
-    names.extend([
-        "верхний регистр",
-        "нижний регистр",
-        "позиция после",
-        "поз после",
-    ]);
-    names.sort_by_key(|name| std::cmp::Reverse(name.chars().count()));
-    for name in names {
+    static NAMES: std::sync::OnceLock<Vec<&'static str>> = std::sync::OnceLock::new();
+    let names = NAMES.get_or_init(|| {
+        let mut names = file_function_names().to_vec();
+        names.extend([
+            "верхний регистр",
+            "нижний регистр",
+            "позиция после",
+            "поз после",
+        ]);
+        names.sort_by_key(|name| std::cmp::Reverse(name.chars().count()));
+        names
+    });
+    for &name in names {
         if file_function_names().contains(&name) && !modules.contains(&Module::Files) {
             continue;
         }
