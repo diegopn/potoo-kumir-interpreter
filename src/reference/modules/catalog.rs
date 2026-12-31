@@ -5,7 +5,7 @@ pub(in crate::reference) fn modules_for_name(name: &str, enabled: &[Module]) -> 
     enabled.iter().copied().find(|module| {
         module_expression_names(*module)
             .iter()
-            .any(|command| normalize(command) == name)
+            .any(|command| normalized_chars(command).eq(name.chars()))
     })
 }
 
@@ -568,5 +568,24 @@ pub(in crate::reference) fn module_expected_arity(module: Module, name: &str) ->
         ])
         .then_some(0),
         Module::ComplexNumbers | Module::Files | Module::Strings => None,
+    }
+}
+
+#[cfg(test)]
+mod lookup_tests {
+    use super::*;
+
+    #[test]
+    fn module_lookup_preserves_normalization_and_enabled_order() {
+        let name = "  КЛЕТКА  ЧИСТАЯ ";
+        assert_eq!(
+            modules_for_name(name, &[Module::Robot, Module::IsometricRobot]),
+            Some(Module::Robot)
+        );
+        assert_eq!(
+            modules_for_name(name, &[Module::IsometricRobot, Module::Robot]),
+            Some(Module::IsometricRobot)
+        );
+        assert_eq!(modules_for_name(name, &[Module::Painter]), None);
     }
 }

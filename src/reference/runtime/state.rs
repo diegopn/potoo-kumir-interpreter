@@ -90,7 +90,12 @@ impl<H: Host> Interpreter<H> {
                         format!("cannot assign to constant `{name}`"),
                     ));
                 }
-                variables.insert(name.clone(), assign_value(value, &declaration.ty, span)?);
+                let value = assign_value(value, &declaration.ty, span)?;
+                if let Some(slot) = variables.get_mut(name) {
+                    *slot = value;
+                } else {
+                    variables.insert(name.clone(), value);
+                }
                 Ok(())
             }
             Expr::Index(array_expr, index_exprs) => {

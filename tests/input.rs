@@ -462,3 +462,18 @@ fn compound_calls_do_not_consume_following_expressions() {
         .expect("expression should execute");
     assert_eq!(*output.borrow(), "4");
 }
+
+#[test]
+fn compound_named_calls_keep_longer_names_and_profile_rules() {
+    let source =
+        "использовать Строки\nалг\nнач\nвывод ПОЗИЦИЯ  ПОСЛЕ(1, \"abc\", \"b\") + sqrt(4)\nкон";
+    let program = parse_with_profile(source, Profile::HighGrade).expect("valid source");
+    let output = Rc::new(RefCell::new(String::new()));
+    Interpreter::new(TestHost {
+        input: VecDeque::new(),
+        output: output.clone(),
+    })
+    .run(&program)
+    .unwrap();
+    assert_eq!(*output.borrow(), "4");
+}

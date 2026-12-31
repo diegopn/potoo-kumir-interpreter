@@ -146,8 +146,11 @@ impl<H: Host> Interpreter<H> {
                     .iter()
                     .map(|arg| self.evaluate(arg, variables, program, span))
                     .collect::<Result<Vec<_>, _>>()?;
-                if program.algorithms.contains_key(&normalize(name)) {
-                    let callee = &program.algorithms[&normalize(name)];
+                if let Some(callee) = program
+                    .algorithms
+                    .get(name)
+                    .or_else(|| program.algorithms.get(&normalize(name)))
+                {
                     if callee
                         .parameters
                         .iter()
